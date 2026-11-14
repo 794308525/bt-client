@@ -5,6 +5,7 @@ const { dialog } = require('electron');
 const os = require('os');
 const DOWNLOAD_ITEMS = {};
 const UPLOAD_ITEMS = {};
+const { fingerprint, trustedFingerprint } = require('./ssh-host-trust');
 
 class Sftp{
     constructor(){
@@ -17,6 +18,7 @@ class Sftp{
         this.sftp = null;
         this.proxy_id = 0;
         this.ssh_id = 0;
+        this.host_fingerprint = '';
     }
 
     /**
@@ -33,6 +35,7 @@ class Sftp{
         if (sshConfig.private_key) this.private_key = sshConfig.private_key;
         if (sshConfig.proxy_id) this.proxy_id = sshConfig.proxy_id;
         if (sshConfig.ssh_id) this.ssh_id = sshConfig.ssh_id;
+        this.host_fingerprint = trustedFingerprint(sshConfig);
 
         if(!this.host) throw new Error('Host is required');
         if(!this.password && !this.private_key) throw new Error('Only one of password and privateKey is required');
@@ -118,6 +121,7 @@ class Sftp{
 
 
     connect_src(connect_info,callback){
+        if (this.host_fingerprint) connect_info.hostVerifier = key => fingerprint(key) === this.host_fingerprint;
         // 连接SFTP
         this.conn = new Client();
         let that = this;

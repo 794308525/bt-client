@@ -232,6 +232,7 @@
 												<el-dropdown-item @click="editPanelInfo(item)">{{
 													pub.lang('编辑')
 												}}</el-dropdown-item>
+												<el-dropdown-item v-if="[2, 3].includes(Number(item.auth_type))" @click="openPanelSsh(item.panel_id)">SSH 授权与连接</el-dropdown-item>
 												<el-dropdown-item @click="removePanel(item)">{{
 													pub.lang('删除')
 												}}</el-dropdown-item>
@@ -354,7 +355,8 @@
 		</template>
 
 		<!-- 添加、编辑面板 -->
-		<addPanelDialog @refresh="getPanelList" />
+		<addPanelDialog @refresh="getPanelList" @ssh-config="openPanelSsh" />
+		<panelSshDialog ref="panelSshRef" @connected="launchPanelTerminal" />
 		<!-- 分组管理 -->
 		<groupManageDialog @refresh="getPanelList" />
 		<!-- 创建、编辑分组-->
@@ -373,10 +375,13 @@ defineOptions({
 import { usePanelBase } from '@store/panel'
 import { Setting, Refresh, Hide, View, TopRight, CopyDocument } from '@element-plus/icons-vue'
 import { useSettingStore } from '@store/setting'
-import { ElMessageBox } from 'element-plus'
+import { ElMessageBox, ElCheckbox } from 'element-plus'
+import { h } from 'vue'
 import { useMessage } from '@utils/hooks/message'
 import { useRouter } from 'vue-router'
 import addPanelDialog from './components/AddPanel/index.vue'
+import panelSshDialog from './components/PanelSsh.vue'
+import { useXtermBase } from '@store/xterm'
 import groupManageDialog from './components/GroupManage/index.vue'
 import installLog from './components/AddPanel/installLog.vue'
 import installResults from './components/AddPanel/installResults.vue'
@@ -822,6 +827,21 @@ const onChangeDiskPath = (val: any, item: any) => {
 }
 
 // 添加面板
+const panelSshRef = ref()
+const openPanelSsh = (panelId: number) => panelSshRef.value?.open(panelId)
+const launchPanelTerminal = async (data: any) => {
+	const store = useXtermBase()
+	store.queueLaunch(data)
+	try {
+		const failure = await router.push('/xterm')
+		if (failure || router.currentRoute.value.path !== '/xterm') throw new Error('终端页面未打开')
+	} catch {
+		store.consumeLaunch()
+		common.send(routes.panel.ssh_cancel.path, { ticket: data.ticket })
+		Message.error(pub.lang('终端页面打开失败，请重新连接'))
+	}
+}
+
 const addPanel = () => {
 	isEdit.value = false
 	addPanelVisible.value = true
@@ -870,18 +890,26 @@ const openPanelView = (item: any, ev?: any) => {
 	})
 }
 // 删除面板
-const removePanel = (item: any) => {
-	ElMessageBox.confirm(pub.lang('是否将【{}】从列表中删除?', item.title), pub.lang('删除面板'), {
-		confirmButtonText: pub.lang('确认'),
-		cancelButtonText: pub.lang('取消'),
-		type: 'warning',
-	}).then(() => {
-		common.send(routes.panel.remove.path, { panel_id: item.panel_id }, (res: any) => {
-			if (res.status) {
-				getPanelList()
-			}
-		})
-	})
+const removingPanelIds = new Set<number>()
+const removePanel = async (item: any) => {
+	if (removingPanelIds.has(item.panel_id)) return
+	const removeSsh = ref(false)
+	const supportsSsh = [2, 3].includes(Number(item.auth_type))
+	const content = h({ setup: () => () => h('div', [
+		h('p', pub.lang('是否将【{}】从列表中删除?', item.title)),
+		...(supportsSsh ? [
+			h(ElCheckbox, { modelValue: removeSsh.value, 'onUpdate:modelValue': (value: boolean) => { removeSsh.value = value } }, () => '同时撤销服务器 SSH 公钥并清理本机配置'),
+			h('p', { style: 'margin-top: 8px; color: #888; line-height: 1.5' }, '不勾选时保留 SSH 授权，并将密钥保存至终端列表；已有同地址和端口的同账号记录会更新。相同地址和账号会共用密钥，撤销可能影响其他面板。'),
+		] : []),
+	]) })
+	try { await ElMessageBox.confirm(content, pub.lang('删除面板'), { confirmButtonText: pub.lang('确认'), cancelButtonText: pub.lang('取消'), type: 'warning' }) } catch { return }
+	removingPanelIds.add(item.panel_id)
+	try {
+		const res: any = await common.sendAsync({ route: routes.panel.remove.path, data: { panel_id: item.panel_id, delete_ssh_auth: removeSsh.value }, timeout: 180000 })
+		Message.request(res)
+		if (res.status) await getPanelList()
+	} catch (error: any) { Message.error(error?.message || pub.lang('删除失败')) }
+	finally { removingPanelIds.delete(item.panel_id) }
 }
 const isRquest = ref(false)
 const createDemoPanels = (count: number) => {

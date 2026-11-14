@@ -57,6 +57,7 @@
 			</div>
 		</template>
 	</Form>
+	<el-checkbox v-if="!isEdit" v-model="configureSsh">绑定成功后配置本机 SSH 授权</el-checkbox>
 	<ul class="mt-2rem list-disc text-[#777] text-[1.3rem]" v-if="formValue.auth_type === 3">
 		<li>{{ pub.lang('第一步：在面板【软件商店】安装【堡塔APP】插件1.2以上版本') }}</li>
 		<li>{{ pub.lang('第二步：点击【复制绑定密钥】按钮获取密钥') }}</li>
@@ -92,6 +93,7 @@ import { type Panel_Params } from '../../controller'
 import { common, routes } from '@api/http'
 
 const emit = defineEmits(['openProxy'])
+const configureSsh = ref(false)
 const { isEdit, panelParams, groupList, proxyList, addGroupVisible, currentGroupID } =
 	storeToRefs(usePanelBase())
 const initValue = ref<Panel_Params>({
@@ -194,7 +196,7 @@ const save = async (callback: any) => {
 		useMessage().request(res)
 		status = 2
 		if (res.status) {
-			callback()
+			callback({ panel_id: res.data?.panel_id, configureSsh: configureSsh.value && !isEdit.value })
 		}
 	})
 	setTimeout(() => {
@@ -204,6 +206,7 @@ const save = async (callback: any) => {
 	}, 100)
 }
 function init() {
+	configureSsh.value = false
 	if (isEdit.value) {
 		formValue.value = { ...panelParams.value }
 	} else {

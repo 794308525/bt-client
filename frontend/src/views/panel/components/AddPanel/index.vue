@@ -47,7 +47,7 @@ import { usePanelBase } from '@store/panel'
 import { pub } from '@utils/tools'
 import { get_proxy_list } from '../../controller'
 
-const emit = defineEmits(['refresh'])
+const emit = defineEmits(['refresh', 'ssh-config'])
 const { addPanelVisible, isEdit, panelParams, proxyList } = storeToRefs(usePanelBase())
 const addPanelMode = ref('bind')
 const BindPanelRef = ref()
@@ -63,9 +63,10 @@ const handleClose = () => {
 	isEdit.value = false
 }
 //刷新列表
-const refreshPanel = () => {
+const refreshPanel = (result?: { panel_id?: number; configureSsh?: boolean }) => {
 	handleClose()
 	emit('refresh')
+	if (result?.configureSsh && result.panel_id) emit('ssh-config', result.panel_id)
 }
 
 // 保存

@@ -17,7 +17,8 @@ Module._load = function (name, parent, isMain) {
 
 const { configure, resolvePaths, atomicJson, exclusive } = require('../electron/class/application-data');
 const { recoverPasswordChange, writePasswordJournal, removeLegacyPassword } = require('../electron/class/password-change');
-const { captureData } = require('../electron/class/data-backup');
+const { captureData, encodeBackup, decodeBackup, prepareRestore, applyPendingRestore } = require('../electron/class/data-backup');
+const { migratePanelSshData } = require('../electron/class/panel-ssh-migration');
 const { Sqlite } = require('../electron/class/sqlite');
 const { pub } = require('../electron/class/public');
 const IndexController = require('../electron/controller/index');
@@ -118,6 +119,28 @@ const args = data => ({ channel: 'test', data });
     writePasswordJournal(paths, { id: 'uncommitted-test', previous: recoveredConfig, next });
     recoverPasswordChange(paths);
     assert.deepEqual(pub.config_get(), recoveredConfig);
+
+    // SSH 授权数据与数据库共同备份和恢复，不能残留恢复前的密钥或状态。
+    const beforeSsh = await captureData(paths.dataDir, '1.2.21');
+    const sshDir = path.join(paths.dataDir, 'panel-ssh'), legacySsh = path.join(paths.sharedRoot, 'panel-ssh');
+    fs.mkdirSync(legacySsh, { recursive: true });
+    fs.writeFileSync(path.join(legacySsh, 'key-test.pem'), 'original-key');
+    fs.writeFileSync(path.join(legacySsh, 'state.json'), '{"authorization":"written"}');
+    migratePanelSshData(paths);
+    const snapshot = await captureData(paths.dataDir, '1.2.21');
+    const decoded = decodeBackup(JSON.parse(encodeBackup(snapshot, 'backup-password').toString()), 'backup-password');
+    fs.writeFileSync(path.join(sshDir, 'key-test.pem'), 'new-key');
+    fs.writeFileSync(path.join(sshDir, 'extra.json'), '{}');
+    await prepareRestore(paths, decoded, '1.2.21');
+    applyPendingRestore(paths);
+    assert.equal(fs.readFileSync(path.join(sshDir, 'key-test.pem'), 'utf8'), 'original-key');
+    assert.equal(fs.readFileSync(path.join(legacySsh, 'key-test.pem'), 'utf8'), 'original-key');
+    assert.equal(fs.existsSync(path.join(sshDir, 'extra.json')), false);
+    const oldBackup = decodeBackup(JSON.parse(encodeBackup(beforeSsh, 'backup-password').toString()), 'backup-password');
+    await prepareRestore(paths, oldBackup, '1.2.21');
+    applyPendingRestore(paths);
+    migratePanelSshData(paths);
+    assert.equal(fs.existsSync(path.join(legacySsh, 'key-test.pem')), false);
     console.log('密码初始化、加密数据迁移和中断恢复验证通过');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

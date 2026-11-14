@@ -1,5 +1,10 @@
 export const changelog = [
 	{
+		version: 'unreleased',
+		date: '2026-11-14',
+		changes: ['面板支持本机 SSH 授权和终端连接，同地址同账号复用密钥；删除面板时可选择保留连接或撤销授权，并提示临时任务清理状态。', '完整备份包含面板 SSH 授权数据，恢复后可继续管理原有授权。'],
+	},
+	{
 		version: '1.2.22',
 		date: '2026-11-03',
 		changes: [

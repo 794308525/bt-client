@@ -14,6 +14,7 @@ const { aliyunService, normalizeError } = require('../service/aliyun.js');
 const { AliyunCliSession } = require('../service/aliyun-cli.js');
 const { serverSshService } = require('../service/server-ssh');
 const { tencentSshService } = require('../service/tencent-ssh');
+const { panelSshService } = require('../service/panel-ssh');
 
 const TermItems = {};
 global.active_ssh_id = 0;
@@ -964,7 +965,7 @@ class TermController extends Controller {
 		if (args.data?.transport === 'cloud-ssh') {
 			try {
 				if (TermItems[channel]) TermItems[channel].disconnect();
-				const service = args.data.cloud_provider === 'tencent' ? tencentSshService : serverSshService;
+				const service = args.data.cloud_provider === 'panel' ? panelSshService : args.data.cloud_provider === 'tencent' ? tencentSshService : serverSshService;
 				TermItems[channel] = service.consume(event.sender.id, args.data.ticket, channel, event.sender);
 			} catch (error) { return pub.send_error_msg(event, channel, error.message); }
 			return;

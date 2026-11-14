@@ -5,6 +5,7 @@ const { pub } = require("../class/public.js");
 const { PanelApi } = require("../class/panel_api.js");
 const { PanelApp } = require("../class/panel_app.js");
 const { DeviceProbe } = require("../class/device_probe.js");
+const { panelSshService } = require('../service/panel-ssh');
 const { dialog } = require('electron');
 const Electron = require('ee-core/electron');
 const Services = require('ee-core/services');
@@ -27,6 +28,46 @@ class PanelController extends Controller {
     this.panelLoadTimer = null;
     this.deviceProbe = new DeviceProbe({ timeout: 2500, maxConcurrent: 10 });
     global.PanelActionTime = pub.time();
+  }
+
+  async ssh_info(args, event) {
+    try { return pub.send_success(event, args.channel, panelSshService.info(args.data.panel_id)); }
+    catch (error) { return pub.send_error(event, args.channel, error.message); }
+  }
+  async ssh_probe(args, event) {
+    try { return pub.send_success(event, args.channel, await panelSshService.probe(args.data)); }
+    catch (error) { return pub.send_error(event, args.channel, error.message); }
+  }
+  async ssh_verify(args, event) {
+    try { await panelSshService.tasks(panelSshService.panel(args.data.panel_id)); return pub.send_success(event, args.channel, {}); }
+    catch (error) { return pub.send_error(event, args.channel, error.message); }
+  }
+  async ssh_authorize(args, event) {
+    try { return pub.send_success(event, args.channel, await panelSshService.run(args.data.panel_id, args.data, 'add')); }
+    catch (error) { return pub.send_error(event, args.channel, error.message); }
+  }
+  async ssh_revoke(args, event) {
+    try { return pub.send_success(event, args.channel, await panelSshService.run(args.data.panel_id, args.data, 'remove')); }
+    catch (error) { return pub.send_error(event, args.channel, error.message); }
+  }
+  async ssh_cleanup(args, event) {
+    try { return pub.send_success(event, args.channel, await panelSshService.cleanup(args.data.panel_id)); }
+    catch (error) { return pub.send_error(event, args.channel, error.message); }
+  }
+  async ssh_acknowledge(args, event) {
+    try { return pub.send_success(event, args.channel, panelSshService.acknowledge(args.data.panel_id)); }
+    catch (error) { return pub.send_error(event, args.channel, error.message); }
+  }
+  async ssh_connect(args, event) {
+    try { return pub.send_success(event, args.channel, await panelSshService.connect(event.sender.id, args.data.panel_id, args.data)); }
+    catch (error) { return pub.send_error(event, args.channel, error.message); }
+  }
+  async ssh_cancel(args, event) {
+    panelSshService.cancel(event.sender.id, args.data.ticket);
+    return pub.send_success(event, args.channel, {});
+  }
+  async ssh_cancel_authorization(args, event) {
+    return pub.send_success(event, args.channel, { requested: panelSshService.cancelOperation(args.data.panel_id) });
   }
 
 
@@ -545,13 +586,14 @@ class PanelController extends Controller {
               if (res2 == '1') {
                 // 添加到数据库
                 pdata.addtime = pub.time();
-                if (pub.M(that.TABLE).insert(pdata)) {
+                const panel_id = pub.M(that.TABLE).insert(pdata);
+                if (panel_id) {
                   global.socks.syncProxy(); // 同步代理池
                   pub.write_log(0, pub.lang('绑定面板[{}]成功', pdata.url));
                   // 同步到云端
                   Services.get('user').syncPanelToCloud();
                   that.rm_delete(pdata.url);
-                  return pub.send_success_msg(event, channel, pub.lang('绑定成功'));
+                  return pub.send(event, channel, pub.return_data(true, pub.lang('绑定成功'), { panel_id }));
                 }
                 // 添加到数据库失败
                 pub.write_log(0, pub.lang('绑定面板[{}]失败', pdata.url), 1);
@@ -684,7 +726,7 @@ class PanelController extends Controller {
         // 同步到云端
         Services.get('user').syncPanelToCloud();
         that.rm_delete(pdata.url);
-        return pub.send_success_msg(event, channel, pub.lang('绑定成功'));
+        return pub.send(event, channel, pub.return_data(true, pub.lang('绑定成功'), { panel_id }));
 
       // });
 
@@ -930,11 +972,16 @@ class PanelController extends Controller {
     let panel_id = args.data.panel_id;
     let data = pub.M(this.TABLE).where('panel_id=?', panel_id).find();
     if (data) {
-      let del = pub.M(this.TABLE).where('panel_id=?', panel_id).delete();
+      let del;
+      if ([2, 3].includes(Number(data.auth_type))) {
+        try { del = await panelSshService.prepareRemoval(panel_id, args.data.delete_ssh_auth === true, () => pub.M(this.TABLE).where('panel_id=?', panel_id).delete()); }
+        catch (error) { return pub.send_error_msg(event, channel, error.message); }
+      } else del = pub.M(this.TABLE).where('panel_id=?', panel_id).delete();
       if (del) {
+        global.socks?.syncProxy();
         pub.write_log(0, pub.lang('删除面板[{}][{}]成功', panel_id, data.title));
         this.to_delete(data.url);
-        return pub.send_success_msg(event, channel, pub.lang('删除成功'));
+        return pub.send_success_msg(event, channel, del.notice ? pub.lang('删除成功') + '；' + del.notice : pub.lang('删除成功'));
       }
 
       pub.write_log(0, pub.lang('删除面板[{}][{}]失败', panel_id, data.title), 1);
@@ -1228,6 +1275,8 @@ class PanelController extends Controller {
    */
   handle_panel_url_change(panel, old_url, new_url) {
     if (!panel || !old_url || !new_url || old_url === new_url) return false;
+    try { panelSshService.migratePanelUrl(panel.panel_id, old_url, new_url); }
+    catch (error) { pub.write_log(0, pub.lang('面板 SSH 记录地址更新失败：{}', error.message), 1); }
     this.to_delete(old_url);
     this.protocolProbeTimes.delete(String(panel.panel_id || old_url));
     this.deviceProbe.reset(panel);

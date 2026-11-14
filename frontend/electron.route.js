@@ -15,6 +15,16 @@ const routes = {
 		open_backups: { path: 'controller.backup.open_backups', method: 'ipc', title: '查看导入前备份' },
 	},
 	panel: {
+		ssh_info: { title: '面板 SSH 配置', method: 'ipc', path: 'controller.panel.ssh_info' },
+		ssh_probe: { title: '检查 SSH 网络', method: 'ipc', path: 'controller.panel.ssh_probe' },
+		ssh_verify: { title: '检查面板任务接口', method: 'ipc', path: 'controller.panel.ssh_verify' },
+		ssh_authorize: { title: '授权本机 SSH', method: 'ipc', path: 'controller.panel.ssh_authorize' },
+		ssh_revoke: { title: '撤销本机 SSH 授权', method: 'ipc', path: 'controller.panel.ssh_revoke' },
+		ssh_cleanup: { title: '清理 SSH 临时任务', method: 'ipc', path: 'controller.panel.ssh_cleanup' },
+		ssh_acknowledge: { title: '确认 SSH 授权未知状态', method: 'ipc', path: 'controller.panel.ssh_acknowledge' },
+		ssh_connect: { title: '连接面板 SSH', method: 'ipc', path: 'controller.panel.ssh_connect' },
+		ssh_cancel: { title: '取消面板 SSH 连接', method: 'ipc', path: 'controller.panel.ssh_cancel' },
+		ssh_cancel_authorization: { title: '取消 SSH 授权任务', method: 'ipc', path: 'controller.panel.ssh_cancel_authorization' },
 		list: {
 			title: '获取面板列表', // 接口标题
 			method: 'ipc', // 调用方式 inovke: 单向调用，直接返回结果; ipc: 双向调用,需要on监听channel

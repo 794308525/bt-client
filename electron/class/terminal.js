@@ -3,6 +3,7 @@ const { Client } = require('ssh2')
 const { pub } = require("./public.js");
 const {SocksClient} = require('socks')
 const fs = require('fs');
+const { fingerprint, trustedFingerprint } = require('./ssh-host-trust');
 
 
 
@@ -28,6 +29,7 @@ function Terminal() {
     this.height = 29;
     this.is_heartbeat = false;
     this.connected = false;
+    this.host_fingerprint = '';
 }
 
 Terminal.prototype.connect = function(args, event) {
@@ -43,6 +45,7 @@ Terminal.prototype.connect = function(args, event) {
     if (sshConfig.proxy_id) this.proxy_id = sshConfig.proxy_id;
     if (sshConfig.ssh_id) this.ssh_id = sshConfig.ssh_id;
     if (sshConfig.is_recording) this.is_recording = sshConfig.is_recording;
+    this.host_fingerprint = trustedFingerprint(sshConfig);
 
 
 
@@ -237,6 +240,7 @@ Terminal.prototype.connect_ssh = function() {
 
 // 开始连接
 Terminal.prototype.start_connect = function(connect_info){
+    if (this.host_fingerprint) connect_info.hostVerifier = key => fingerprint(key) === this.host_fingerprint;
     // 实例化SSH连接
     this.conn = new Client();
     // 连接SSH
