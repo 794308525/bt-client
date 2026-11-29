@@ -13,7 +13,7 @@
 					<button type="button" :class="{ active: viewMode === 'list' }" :title="pub.lang('列表视图')" @click="viewMode = 'list'"><List /></button>
 					<button type="button" :class="{ active: viewMode === 'grid' }" :title="pub.lang('图标视图')" @click="viewMode = 'grid'"><Grid /></button>
 				</div>
-				<el-button :icon="Refresh" :loading="loading" @click="loadObjects(true)" />
+				<el-button :icon="Refresh" :loading="loading" @click="loadObjects(true, true)" />
 				<el-button type="primary" :icon="Upload" :loading="uploading" @click="uploadObjects">{{ pub.lang('上传') }}</el-button>
 			</div>
 		</header>
@@ -69,7 +69,7 @@
 
 		<footer class="page-pagination">
 			<span>{{ pub.lang(`第 ${page} 页`) }}</span>
-			<el-pagination v-if="isSorted" v-model:current-page="page" :page-size="pageSize" layout="total, prev, pager, next" :total="totalObjects" @current-change="loadObjects" />
+			<el-pagination v-if="isSorted" v-model:current-page="page" :page-size="pageSize" layout="total, prev, pager, next" :total="totalObjects" @current-change="() => loadObjects()" />
 			<template v-else>
 				<el-button :disabled="page === 1 || loading" @click="previousPage">{{ pub.lang('上一页') }}</el-button>
 				<el-button :disabled="!nextMarker || loading" @click="nextPage">{{ pub.lang('下一页') }}</el-button>
@@ -112,6 +112,7 @@ const selectedNames = ref<string[]>([])
 const failedPreviewNames = ref(new Set<string>())
 const viewMode = useStorage<'list' | 'grid'>('aliyun-oss-object-view-v2', 'grid')
 const tableRef = ref<TableInstance>()
+let objectListRequestId = 0
 const selectedNameSet = computed(() => new Set(selectedNames.value))
 const bucketEndpoint = computed(() => bucket && region ? `${bucket}.${region}.aliyuncs.com` : '--')
 const isSorted = computed(() => sortMode.value !== 'name')
@@ -127,19 +128,21 @@ const prefixParts = computed(() => {
 	return parts.map((name, index) => ({ name, path: `${parts.slice(0, index + 1).join('/')}/` }))
 })
 
-const loadObjects = async (reset = false) => {
+const loadObjects = async (reset = false, force = false) => {
 	if (!accountId || !bucket || !region) return Message.error(pub.lang('OSS Bucket 参数不完整'))
+	const requestId = ++objectListRequestId
 	if (reset) { page.value = 1; markers.value = [''] }
 	loading.value = true
 	try {
-		const result = await request(routes.aliyun.oss_object_list.path, { account_id: accountId, bucket, region, prefix: prefix.value, marker: isSorted.value ? '' : (markers.value[page.value - 1] || ''), page: page.value, page_size: pageSize, sort: sortMode.value })
+		const result = await request(routes.aliyun.oss_object_list.path, { account_id: accountId, bucket, region, prefix: prefix.value, marker: isSorted.value ? '' : (markers.value[page.value - 1] || ''), page: page.value, page_size: pageSize, sort: sortMode.value, force })
+		if (requestId !== objectListRequestId) return
 		if (!result?.status) return Message.request(result)
 		objects.value = result.data.data || []
 		totalObjects.value = Number(result.data.total || 0)
 		selectedNames.value = []
 		nextMarker.value = result.data.next_marker || ''
 		if (nextMarker.value) markers.value[page.value] = nextMarker.value
-	} finally { loading.value = false }
+	} finally { if (requestId === objectListRequestId) loading.value = false }
 }
 const goRoot = () => { prefix.value = ''; loadObjects(true) }
 const goPath = (path: string) => { prefix.value = path; loadObjects(true) }

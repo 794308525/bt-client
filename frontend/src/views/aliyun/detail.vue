@@ -102,7 +102,8 @@
 					show-icon
 					:closable="false"
 					class="resource-alert" />
-				<div v-loading="serverLoading" class="server-card-scroll">
+					<div v-if="serverLoading" class="resource-loading-hint">{{ serverProgress || pub.lang('正在更新服务器列表…') }}</div>
+					<div v-loading="serverLoading && !servers.length" class="server-card-scroll">
 					<div v-if="pagedServers.length" class="server-card-grid">
 						<article v-for="server in pagedServers" :key="serverTrafficKey(server)" class="server-card">
 							<div class="server-card__header">
@@ -117,7 +118,7 @@
 							<div class="server-card__specs">
 								<div :title="server.instance_type ? `${pub.lang('实例规格')}：${server.instance_type}` : ''"><span>{{ pub.lang('配置') }}</span><strong>{{ formatComputeSpec(server) }}</strong></div>
 								<div><span>{{ pub.lang('带宽') }}</span><strong>{{ formatNumber(server.bandwidth_mbps || 0) }} Mbps</strong></div>
-								<div><span>{{ pub.lang('磁盘') }}</span><strong>{{ server.disk_gb === null ? '--' : `${formatNumber(server.disk_gb)} GB` }}</strong></div>
+									<div><span>{{ pub.lang('磁盘') }}</span><strong>{{ server.disk_pending ? pub.lang('获取中…') : server.disk_gb === null ? '--' : `${formatNumber(server.disk_gb)} GB` }}</strong></div>
 							</div>
 							<div v-if="showServerIp" class="server-card__ips">
 									<div v-for="ip in server.public_ips" :key="`public-${ip}`" class="server-ip"><span class="server-ip__label">{{ pub.lang('公网') }}</span><span class="mono">{{ ip }}</span><el-tooltip :content="pub.lang('复制IP')" placement="top"><el-button link :icon="CopyDocument" class="server-ip__copy" @click.stop="copyServerIp(ip)" /></el-tooltip></div>
@@ -445,7 +446,7 @@
 				</div>
 			</el-tab-pane>
 
-			<el-tab-pane name="cdn" class="cdn-pane">
+			<el-tab-pane name="cdn" class="cdn-pane" lazy>
 				<el-alert v-if="resourceStatusText('cdn')" :type="resourceStatusAlertType(currentResourceStatus('cdn'))" :closable="false" class="resource-alert" :title="pub.lang('CDN 服务状态：{}', resourceStatusText('cdn'))" />
 				<div class="cdn-view-switch">
 					<el-radio-group v-model="cdnViewMode" size="small">
@@ -507,12 +508,12 @@
 						<el-button :icon="Search" @click="loadOssBuckets(1)">{{ pub.lang('查询') }}</el-button>
 					</div>
 					<div class="resource-toolbar__actions">
-						<el-button :icon="Refresh" :loading="ossLoading" @click="loadOssBuckets(ossPage)" />
+								<el-button :icon="Refresh" :loading="ossLoading" @click="loadOssBuckets(ossPage, true)" />
 						<el-button type="primary" :icon="Plus" @click="openOssBucketDialog">{{ pub.lang('创建 Bucket') }}</el-button>
 					</div>
 				</div>
 				<el-alert v-if="ossListError" type="warning" :closable="false" class="resource-alert" :title="ossListError" />
-				<div v-loading="ossLoading" class="oss-bucket-scroll">
+					<div v-loading="ossLoading && !ossBuckets.length" class="oss-bucket-scroll">
 					<el-empty v-if="!ossLoading && !ossBuckets.length" :description="ossListError ? pub.lang('Bucket 获取失败，请重试') : pub.lang('暂无 Bucket')" />
 					<div v-else class="oss-bucket-grid">
 						<article
@@ -568,24 +569,24 @@
 								<div>
 									<span>{{ pub.lang('文件数量') }}</span>
 									<el-tooltip v-if="bucket.stat_error" :content="bucket.stat_error" placement="top"><strong>--</strong></el-tooltip>
-									<strong v-else>{{ bucket.object_count === null ? '--' : bucket.object_count.toLocaleString() }}</strong>
+										<strong v-else>{{ bucket.stat_pending ? pub.lang('获取中…') : bucket.object_count === null ? '--' : bucket.object_count.toLocaleString() }}</strong>
 								</div>
 								<div>
 									<span>{{ pub.lang('占用空间') }}</span>
 									<el-tooltip v-if="bucket.stat_error" :content="bucket.stat_error" placement="top"><strong>--</strong></el-tooltip>
-									<strong v-else>{{ bucket.storage_size === null ? '--' : formatBytes(bucket.storage_size) }}</strong>
+										<strong v-else>{{ bucket.stat_pending ? pub.lang('获取中…') : bucket.storage_size === null ? '--' : formatBytes(bucket.storage_size) }}</strong>
 								</div>
 							</div>
 							<div class="oss-bucket-card__traffic">
 								<div>
 									<span>{{ pub.lang('今日流量') }}</span>
 									<el-tooltip v-if="bucket.traffic_error" :content="bucket.traffic_error" placement="top"><strong>--</strong></el-tooltip>
-									<strong v-else>{{ bucket.today_traffic === null ? '--' : formatBytes(bucket.today_traffic) }}</strong>
+										<strong v-else>{{ bucket.traffic_pending ? pub.lang('获取中…') : bucket.today_traffic === null ? '--' : formatBytes(bucket.today_traffic) }}</strong>
 								</div>
 								<div>
 									<span>{{ pub.lang('昨日流量') }}</span>
 									<el-tooltip v-if="bucket.traffic_error" :content="bucket.traffic_error" placement="top"><strong>--</strong></el-tooltip>
-									<strong v-else>{{ bucket.yesterday_traffic === null ? '--' : formatBytes(bucket.yesterday_traffic) }}</strong>
+										<strong v-else>{{ bucket.traffic_pending ? pub.lang('获取中…') : bucket.yesterday_traffic === null ? '--' : formatBytes(bucket.yesterday_traffic) }}</strong>
 								</div>
 							</div>
 
@@ -995,12 +996,13 @@ interface CloudServer {
 	memory_gb: number
 	bandwidth_mbps: number
 	disk_gb: number | null
+	disk_pending?: boolean
 	monthly_traffic_gb: number | null
 	instance_type: string
 	charge_type: string
 	expired_time: string
 }
-interface DomainItem { domain_id: string; domain_name: string; record_count: number; version_name: string; instance_end_time: string; instance_expired: boolean; expiration_date: string; expiration_days: number | null }
+interface DomainItem { domain_id: string; domain_name: string; record_count: number; version_name: string; instance_end_time: string; instance_expired: boolean; expiration_date: string; expiration_days: number | null; expiration_pending?: boolean }
 interface DomainInfo { domain_name: string; dns_servers: string[]; dns_provider: 'alidns' | 'esa' | 'external' | 'unknown'; esa_in_current_account?: boolean; esa_site_id: string; esa_site_name: string }
 interface RecordItem { record_id: string; domain_name?: string; rr: string; type: string; value: string; ttl: number; line: string; priority: number; status: string; locked: boolean }
 interface RecordLine { code: string; name: string }
@@ -1025,7 +1027,7 @@ interface EsaDeployTask { task_id: number; account_id: number; site_id: string; 
 interface CdnSource { type: string; content: string; port: number; priority: number; weight: number }
 interface CdnDomain { domain_id: string; domain_name: string; cname: string; cdn_type: string; coverage: string; status: string; access_status: string; access_error: string; ssl_enabled: boolean; description: string; sources: CdnSource[]; create_time: string; update_time: string }
 interface CdnOperationLog { event_id: string; event_name: string; event_time: string; domains: string[]; operator: string; access_key_id: string; source_ip: string; region_id: string; request_id: string; success: boolean; error_code: string; error_message: string }
-interface OssBucket { name: string; region: string; endpoint: string; creation_time: string; storage_class: string; object_count: number | null; storage_size: number | null; stat_error: string; today_traffic: number | null; yesterday_traffic: number | null; traffic_error: string; traffic_update_time: number }
+interface OssBucket { name: string; region: string; endpoint: string; creation_time: string; storage_class: string; object_count: number | null; storage_size: number | null; stat_error: string; stat_pending?: boolean; today_traffic: number | null; yesterday_traffic: number | null; traffic_error: string; traffic_pending?: boolean; traffic_update_time: number }
 interface SmsSign { sign_name: string; audit_status: string; business_type: string; create_date: string; order_id: string; reject_date: string; reject_info: string; reject_detail: string }
 interface SmsTemplate { template_code: string; template_name: string; template_content: string; template_type: number | string | null; audit_status: string; signature_name: string; create_date: string; order_id: string; reject_date: string; reject_info: string; reject_detail: string }
 interface SmsStatistic { send_date: string; total_count: number; success_count: number; failed_count: number; pending_count: number }
@@ -1038,7 +1040,7 @@ const router = useRouter()
 const Message = useMessage()
 const xtermStore = useXtermBase()
 const accountId = Number(route.params.accountId)
-const request = (path: string, data: Record<string, unknown> = {}) => common.sendAsync({ route: path, data, timeout: 120000 }) as Promise<any>
+const request = (path: string, data: Record<string, unknown> = {}, onProgress?: (data: any) => void) => common.sendAsync({ route: path, data, timeout: 120000, onProgress }) as Promise<any>
 const recordCheckRef = ref<InstanceType<typeof RecordCheckDialog>>()
 const openRecordCheck = (provider: 'dns' | 'esa') => {
 	if (provider === 'dns' && selectedDomain.value && domainRecordsWritable.value) recordCheckRef.value?.open({ provider, name: selectedDomain.value.domain_name, domain_name: selectedDomain.value.domain_name })
@@ -1125,6 +1127,8 @@ const switchResourceTab = (name: string) => {
 
 const servers = ref<CloudServer[]>([])
 const serverLoading = ref(false)
+const serverProgress = ref('')
+let serverRequestId = 0
 const serverLoaded = ref(false)
 const serverPartial = ref(false)
 const showServerIp = ref(false)
@@ -1217,7 +1221,7 @@ let trafficDate = ''
 let trafficTimer: ReturnType<typeof setInterval> | undefined
 const chinaDate = () => new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
 const loadServerTraffic = async (force = false) => {
-	if (!trafficPageActive || activeTab.value !== 'servers' || !pagedServers.value.length || document.hidden) return
+	if (!trafficPageActive || activeTab.value !== 'servers' || serverLoading.value || !pagedServers.value.length || document.hidden) return
 	if (serverTrafficLoading.value && !force) return
 	const id = ++trafficRequestId
 	const date = chinaDate()
@@ -1228,7 +1232,9 @@ const loadServerTraffic = async (force = false) => {
 	serverTrafficLoading.value = true
 	serverTrafficError.value = ''
 	try {
-		const result = await request(routes.aliyun.server_traffic.path, { account_id: accountId, servers: pageServers, force })
+		const result = await request(routes.aliyun.server_traffic.path, { account_id: accountId, servers: pageServers, force, progress: true }, progress => {
+			if (id === trafficRequestId && chinaDate() === date) serverTraffic.value = { ...serverTraffic.value, ...progress.traffic }
+		})
 		if (id !== trafficRequestId || chinaDate() !== date) return
 		if (!result?.status) { serverTrafficError.value = result?.msg || pub.lang('流量查询失败，请重试'); return }
 		serverTraffic.value = { ...serverTraffic.value, ...result.data.traffic }
@@ -1757,7 +1763,9 @@ const disableSmsDetailDate = (date: Date) => {
 	earliest.setDate(earliest.getDate() - 29)
 	return date.getTime() < earliest.getTime() || date.getTime() > current.getTime()
 }
-const loadOssBuckets = async (page = ossPage.value) => {
+let ossListRequestId = 0
+const loadOssBuckets = async (page = ossPage.value, force = false) => {
+	const requestId = ++ossListRequestId
 	ossLoading.value = true
 	ossListError.value = ''
 	try {
@@ -1766,7 +1774,16 @@ const loadOssBuckets = async (page = ossPage.value) => {
 			page,
 			page_size: 20,
 			keyword: ossKeyword.value,
+			force,
+			progress: true,
+		}, progress => {
+			if (requestId !== ossListRequestId) return
+			ossPage.value = page
+			ossBuckets.value = progress.data || []
+			ossTotal.value = progress.total || 0
+			ossLoaded.value = true
 		})
+		if (requestId !== ossListRequestId) return
 		if (!result?.status) {
 			applyResourceErrorStatus('oss', result)
 			ossListError.value = result?.msg || pub.lang('Bucket 获取失败')
@@ -1781,7 +1798,7 @@ const loadOssBuckets = async (page = ossPage.value) => {
 		if (ossCandidateState.value === 'error') ossCandidateState.value = 'idle'
 	} catch (error) {
 		ossListError.value = error instanceof Error ? error.message : pub.lang('Bucket 获取失败')
-	} finally { ossLoading.value = false }
+	} finally { if (requestId === ossListRequestId) ossLoading.value = false }
 }
 const ensureOssCandidates = (force = false): Promise<void> => {
 	if (ossCandidateRequest) return ossCandidateRequest
@@ -1887,9 +1904,19 @@ const refreshBalance = async () => {
 	} finally { balanceRefreshing.value = false }
 }
 const loadServers = async (force = false) => {
+	if (serverLoading.value && !force) return
+	const requestId = ++serverRequestId
+	let showingCached = servers.value.length > 0
 	serverLoading.value = true
+	serverProgress.value = ''
 	try {
-		const result = await request(routes.aliyun.server_list.path, { account_id: accountId, force })
+		const result = await request(routes.aliyun.server_list.path, { account_id: accountId, force, progress: true }, progress => {
+			if (requestId !== serverRequestId) return
+			if (progress.stale) showingCached = true
+			if (!showingCached || progress.stale) servers.value = progress.data || []
+			serverProgress.value = progress.total ? pub.lang('正在更新服务器列表（{}/{}）', progress.completed || 0, progress.total) : pub.lang('正在更新服务器列表…')
+		})
+		if (requestId !== serverRequestId) return
 		if (!result?.status) {
 			applyResourceErrorStatus('server', result)
 			return Message.request(result)
@@ -1899,10 +1926,15 @@ const loadServers = async (force = false) => {
 		setResourceStatus('server', serverPartial.value ? 'partial' : 'active')
 		if (account.value && result.data.count_complete !== false) account.value.server_count = servers.value.length
 		serverLoaded.value = true
-		if (force) { await nextTick(); loadServerTraffic(true) }
 	} catch (error) {
-		Message.error(error instanceof Error ? error.message : pub.lang('服务器列表查询失败'))
-	} finally { serverLoading.value = false }
+		if (requestId === serverRequestId) Message.error(error instanceof Error ? error.message : pub.lang('服务器列表查询失败'))
+	} finally {
+		if (requestId === serverRequestId) {
+			serverLoading.value = false
+			serverProgress.value = ''
+			if (serverLoaded.value) { await nextTick(); loadServerTraffic(force) }
+		}
+	}
 }
 const openServer = async (server: CloudServer) => {
 	if (String(server.os_type).toLowerCase() !== 'windows') { serverConnectRef.value?.open(server); return }
@@ -1933,25 +1965,35 @@ const launchServerTerminal = async (data: Record<string, unknown>) => {
 	}
 }
 
-const loadDomains = async (page = domainPage.value) => {
+let domainListRequestId = 0
+const loadDomains = async (page = domainPage.value, force = false) => {
+	const requestId = ++domainListRequestId
 	domainPage.value = page
 	domainLoading.value = true
+	const applyDomains = (data: any) => {
+		domains.value = data.data || []
+		domainTotal.value = data.total || 0
+		domainLoaded.value = true
+		if (!selectedDomain.value || !domains.value.some(item => item.domain_name === selectedDomain.value?.domain_name)) {
+			selectedDomain.value = domains.value[0]
+			if (selectedDomain.value) selectDomain(selectedDomain.value).catch(error => Message.error(error?.message || pub.lang('域名信息获取失败')))
+		}
+	}
 	try {
-		const result = await request(routes.aliyun.domain_list.path, { account_id: accountId, page, page_size: 30, keyword: domainKeyword.value })
+		const result = await request(routes.aliyun.domain_list.path, { account_id: accountId, page, page_size: 30, keyword: domainKeyword.value, force, progress: true }, progress => {
+			if (requestId !== domainListRequestId) return
+			applyDomains(progress)
+			domainLoading.value = false
+		})
+		if (requestId !== domainListRequestId) return
 		if (!result?.status) {
 			applyResourceErrorStatus('domain', result)
 			return Message.request(result)
 		}
 		setResourceStatus('domain', 'active')
-		domains.value = result.data.data || []
-		domainTotal.value = result.data.total || 0
+		applyDomains(result.data)
 		if (account.value && !domainKeyword.value.trim()) account.value.domain_count = domainTotal.value
-		domainLoaded.value = true
-		if (!selectedDomain.value || !domains.value.some(item => item.domain_name === selectedDomain.value?.domain_name)) {
-			selectedDomain.value = domains.value[0]
-			if (selectedDomain.value) await selectDomain(selectedDomain.value)
-		}
-	} finally { domainLoading.value = false }
+	} finally { if (requestId === domainListRequestId) domainLoading.value = false }
 }
 const loadEsaSites = async (page = esaPage.value) => {
 	esaPage.value = page
@@ -1979,7 +2021,7 @@ const loadEsaSites = async (page = esaPage.value) => {
 			|| esaSites.value.find(item => item.site_id === currentId)
 			|| esaSites.value[0]
 		pendingEsaSiteId.value = ''
-		if (nextSite && nextSite.site_id !== currentId) await selectEsaSite(nextSite)
+		if (nextSite && nextSite.site_id !== currentId) selectEsaSite(nextSite).catch(error => Message.error(error?.message || pub.lang('站点信息获取失败')))
 		if (!nextSite) {
 			selectedEsaSite.value = undefined
 			esaDetail.value = undefined
@@ -2187,7 +2229,9 @@ const handleEsaDetailTabChange = (name: string | number) => {
 	if (name === 'origins' && !esaOriginLoaded.value) loadEsaOrigins()
 	if (name === 'certificates' && !esaCertificateLoaded.value) Promise.all([loadEsaCertificates(1), loadEsaDeployTasks()])
 }
+let cdnListRequestId = 0
 const loadCdnDomains = async (page = cdnPage.value) => {
+	const requestId = ++cdnListRequestId
 	cdnPage.value = page
 	cdnLoading.value = true
 	try {
@@ -2197,7 +2241,15 @@ const loadCdnDomains = async (page = cdnPage.value) => {
 			page_size: 50,
 			keyword: cdnQuery.keyword,
 			status: cdnQuery.status,
+			progress: true,
+		}, progress => {
+			if (requestId !== cdnListRequestId) return
+			cdnDomains.value = progress.data || []
+			cdnTotal.value = progress.total || 0
+			cdnLoaded.value = true
+			cdnLoading.value = false
 		})
+		if (requestId !== cdnListRequestId) return
 		if (!result?.status) {
 			applyResourceErrorStatus('cdn', result)
 			return Message.request(result)
@@ -2212,7 +2264,7 @@ const loadCdnDomains = async (page = cdnPage.value) => {
 			}
 		}
 		cdnLoaded.value = true
-	} finally { cdnLoading.value = false }
+	} finally { if (requestId === cdnListRequestId) cdnLoading.value = false }
 }
 const createCdnSource = (): CdnSource => ({ type: 'ipaddr', content: '', port: 80, priority: 20, weight: 10 })
 const openCdnDomainDialog = (domain: CdnDomain) => {
@@ -2550,7 +2602,7 @@ const safeFormatDate = (value?: string | number) => {
 	return Number.isNaN(time.getTime()) ? value : time.toLocaleString()
 }
 const domainExpirationIsUrgent = (domain: DomainItem) => domain.expiration_days !== null && domain.expiration_days <= 30
-const domainExpireText = (domain: DomainItem) => domain.expiration_date
+const domainExpireText = (domain: DomainItem) => domain.expiration_pending ? pub.lang('正在获取到期时间…') : domain.expiration_date
 	? `${pub.lang('到期')} ${new Date(domain.expiration_date).toLocaleDateString()}`
 	: pub.lang('到期时间未知')
 const booleanSettingName = (value: unknown) => ['true', 'on', 'enable', 'enabled', '1'].includes(String(value).toLowerCase()) ? pub.lang('开启') : ['false', 'off', 'disable', 'disabled', '0'].includes(String(value).toLowerCase()) ? pub.lang('关闭') : String(value || '--')
@@ -2607,6 +2659,7 @@ const certificateCoverageText = (certificate: EsaCertificateGroup) => {
 }
 const cdnTypeName = (type: string) => ({ web: pub.lang('图片小文件'), download: pub.lang('大文件下载'), video: pub.lang('音视频点播') }[type] || type || '--')
 const cdnAccessStatusName = (status: string) => ({
+	checking: pub.lang('检测中'),
 	connected: pub.lang('已接入'),
 	not_connected: pub.lang('未接入'),
 	timeout: pub.lang('检测超时'),
@@ -2722,13 +2775,13 @@ const formatBytes = (size: number | null) => {
 
 const refreshCurrentPage = () => {
 	const resourceRefresh = activeTab.value === 'domains'
-		? loadDomains(domainPage.value)
+		? loadDomains(domainPage.value, true)
 		: activeTab.value === 'esa'
 			? loadEsaSites(esaPage.value)
 			: activeTab.value === 'cdn'
 				? loadCdnDomains(cdnPage.value)
 				: activeTab.value === 'oss'
-					? loadOssBuckets(ossPage.value)
+					? loadOssBuckets(ossPage.value, true)
 					: activeTab.value === 'sms'
 						? refreshSmsCurrentView()
 						: loadServers(true)
@@ -2806,6 +2859,7 @@ onBeforeUnmount(deactivatePageListeners)
 .resource-error-detail-trigger { display: inline-flex; align-items: center; justify-content: center; width: 2rem; height: 2rem; padding: 0; border: 0; color: var(--el-color-warning); font-size: 1.4rem; background: transparent; cursor: pointer; position: relative; z-index: 1; &:disabled { cursor: wait; opacity: .6; } }
 :global(.aliyun-error-detail) { max-width: 70rem; max-height: 42rem; overflow: auto; margin: 0; color: var(--el-text-color-primary); font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 1.2rem; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
 .resource-alert { margin-top: 1.2rem; }
+.resource-loading-hint { color: var(--el-text-color-secondary); font-size: 1.2rem; padding: .4rem 0; }
 .balance-summary { min-width: 15rem; }
 .summary-item__amount { display: flex; align-items: center; gap: .35rem; white-space: nowrap; strong { min-width: 0; color: #ff6a00; font-size: 2.25rem; font-weight: 650; letter-spacing: 0; } .el-button { flex: 0 0 auto; } }
 .summary-item__status { margin: 0 .2rem; color: var(--el-color-warning); font-size: 1.05rem; }

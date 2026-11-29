@@ -125,7 +125,8 @@
 					<strong>{{ formatBalance(account.balance) }}</strong>
 					<span>
 						{{ pub.lang('余额') }}
-						<small>{{ formatRefreshTime(account.resource_refresh_time) }}</small>
+							<small>{{ formatRefreshTime(account.balance_refresh_time) }}</small>
+							<small v-if="refreshPhases.has(account.account_id)" class="aliyun-refresh-progress" :title="pub.lang('包含余额、服务器、域名、ESA、CDN 和 OSS')">{{ refreshProgressText(account.account_id) }}</small>
 						<em v-if="resourceStatusText(account, 'balance')">{{ resourceStatusText(account, 'balance') }}</em>
 					</span>
 				</div>
@@ -309,6 +310,7 @@ interface AliyunAccount {
 	addtime: number
 	update_time: number
 	balance_currency: string
+	balance_refresh_time: number
 	resource_refresh_time: number
 	resource_error: string
 	resource_status: ResourceStatus
@@ -393,6 +395,9 @@ const accountRules = computed<FormRules>(() => ({
 const groupDialogVisible = ref(false)
 const newGroupName = ref('')
 const refreshingAccounts = reactive(new Set<number>())
+const refreshPhases = reactive(new Map<number, { stage: string; completed: ResourceStatusKey[] }>())
+type AccountRefreshRequest = { force: boolean; active: number; promise: Promise<void> }
+const accountRefreshRequests = new Map<number, AccountRefreshRequest>()
 const refreshingAll = ref(false)
 const draggedAccountId = ref<number | null>(null)
 let dragOrderChanged = false
@@ -431,8 +436,8 @@ const filteredAccounts = computed(() => {
 	return list
 })
 
-const request = (route: string, data: Record<string, unknown> = {}) => {
-	return common.sendAsync({ route, data, timeout: 120000 }) as Promise<any>
+const request = (route: string, data: Record<string, unknown> = {}, onProgress?: (data: any) => void, timeout = 120000) => {
+	return common.sendAsync({ route, data, timeout, onProgress }) as Promise<any>
 }
 
 const getAccountList = async () => {
@@ -581,23 +586,58 @@ const finishAccountDrag = async () => {
 	}
 }
 
-const refreshAccount = async (account: AliyunAccount, force: boolean) => {
-	if (refreshingAccounts.has(account.account_id)) return
-	refreshingAccounts.add(account.account_id)
+const runAccountRefresh = async (id: number, force: boolean, entry: AccountRefreshRequest) => {
+	entry.active++
 	try {
-		const result = await request(routes.aliyun.refresh_account_summary.path, {
-			account_id: account.account_id,
-			force,
-		})
+		const result = await request(routes.aliyun.refresh_account_summary.path, { account_id: id, force, progress: true }, progress => {
+			const phase = refreshPhases.get(id)
+			if (!phase) return
+			if (progress.stage === 'queued' || progress.stage === 'started') {
+				refreshPhases.set(id, { stage: progress.stage, completed: progress.stage === 'queued' ? [] : phase.completed })
+				return
+			}
+			if (progress.stage !== 'resource' || !['balance', 'server', 'domain', 'esa', 'cdn', 'oss'].includes(progress.key)) return
+			const key = progress.key as ResourceStatusKey
+			refreshPhases.set(id, { stage: 'started', completed: phase.completed.includes(key) ? phase.completed : [...phase.completed, key] })
+			const index = accountList.value.findIndex(item => item.account_id === id)
+			if (index === -1) return
+			const current = accountList.value[index]
+			accountList.value[index] = { ...current, ...progress.fields, resource_status: { ...current.resource_status, [key]: progress.status } }
+		}, 300000)
 		if (!result?.status) {
 			if (force) Message.request(result)
 			return
 		}
-		const index = accountList.value.findIndex(item => item.account_id === account.account_id)
+		const index = accountList.value.findIndex(item => item.account_id === id)
 		if (index !== -1) accountList.value[index] = result.data
+	} catch (error) {
+		if (force) Message.error(error instanceof Error ? error.message : pub.lang('账号刷新失败'))
 	} finally {
-		refreshingAccounts.delete(account.account_id)
+		entry.active--
+		if (!entry.active && accountRefreshRequests.get(id) === entry) {
+			accountRefreshRequests.delete(id)
+			refreshingAccounts.delete(id)
+			refreshPhases.delete(id)
+		}
 	}
+}
+
+const refreshAccount = (account: AliyunAccount, force: boolean): Promise<void> => {
+	const id = account.account_id
+	const existing = accountRefreshRequests.get(id)
+	if (existing) {
+		if (force && !existing.force) {
+			existing.force = true
+			existing.promise = runAccountRefresh(id, true, existing)
+		}
+		return existing.promise
+	}
+	refreshingAccounts.add(id)
+	refreshPhases.set(id, { stage: 'queued', completed: [] })
+	const entry: AccountRefreshRequest = { force, active: 0, promise: Promise.resolve() }
+	accountRefreshRequests.set(id, entry)
+	entry.promise = runAccountRefresh(id, force, entry)
+	return entry.promise
 }
 
 const refreshAllAccounts = async () => {
@@ -746,6 +786,12 @@ const formatRefreshTime = (time: number) => {
 	if (seconds < 3600) return pub.lang('{} 分钟前', Math.floor(seconds / 60))
 	if (seconds < 86400) return pub.lang('{} 小时前', Math.floor(seconds / 3600))
 	return pub.lang('{} 天前', Math.floor(seconds / 86400))
+}
+
+const refreshProgressText = (id: number) => {
+	const phase = refreshPhases.get(id)
+	if (!phase) return ''
+	return phase.stage === 'queued' ? pub.lang('排队中') : pub.lang('更新中 {}/6', phase.completed.length)
 }
 
 const formatCount = (count: number) => (Number(count) >= 0 ? Number(count) : '--')
@@ -1065,6 +1111,7 @@ onBeforeUnmount(() => {
 			color: var(--el-text-color-placeholder);
 			font-size: 1.1rem;
 		}
+		.aliyun-refresh-progress { color: var(--el-color-primary); }
 
 		em {
 			margin-left: 0.55rem;

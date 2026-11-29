@@ -3,6 +3,7 @@
 const { Controller } = require('ee-core');
 const { dialog } = require('electron');
 const Electron = require('ee-core/electron');
+const Log = require('ee-core/log');
 const path = require('path');
 const fs = require('fs');
 const { randomBytes } = require('crypto');
@@ -27,6 +28,26 @@ function sendAliyunError(event, channel, error) {
       status: normalized.status || 'error',
     },
   });
+}
+
+function progressSender(args, event) {
+  if (args.data.progress !== true) return undefined;
+  const started = Date.now();
+  let firstMs = null;
+  let queueMs = null;
+  const resources = new Map();
+  const send = data => {
+    if (data?.stage === 'started') queueMs = Date.now() - started;
+    if (data?.stage === 'resource') resources.set(data.key, data.status);
+    if (firstMs === null && !['queued', 'started'].includes(data?.stage)) firstMs = Date.now() - started;
+    if (event.sender && !event.sender.isDestroyed()) {
+      try { event.sender.send(args.channel, { __ipc_progress: true, data }); } catch (_) {}
+    }
+  };
+  send.finish = (status, data) => {
+    Log.info(`[aliyun][load] ${JSON.stringify({ operation: args.channel.split(':reply:')[0], queue_ms: queueMs, first_ms: firstMs, total_ms: Date.now() - started, resources_completed: resources.size, rate_limited: [...resources.values()].filter(value => value === 'rate_limited').length, status, partial: !!data?.partial, cached: data?.cached === true })}`);
+  };
+  return send;
 }
 
 class AliyunController extends Controller {
@@ -242,10 +263,13 @@ class AliyunController extends Controller {
   }
 
   async refresh_account_summary(args, event) {
+    const progress = progressSender(args, event);
     try {
-      const data = await aliyunService.refreshSummary(args.data.account_id, args.data.force === true);
+      const data = await aliyunService.refreshSummary(args.data.account_id, args.data.force === true, progress);
+      progress?.finish('ok', data);
       return pub.send_success(event, args.channel, data);
     } catch (error) {
+      progress?.finish(normalizeError(error).status || 'error');
       return sendAliyunError(event, args.channel, error);
     }
   }
@@ -260,19 +284,25 @@ class AliyunController extends Controller {
   }
 
   async server_list(args, event) {
+    const progress = progressSender(args, event);
     try {
-      const data = await aliyunService.listServers(args.data.account_id, args.data.force === true);
+      const data = await aliyunService.listServers(args.data.account_id, args.data.force === true, progress);
+      progress?.finish('ok', data);
       return pub.send_success(event, args.channel, data);
     } catch (error) {
+      progress?.finish(normalizeError(error).status || 'error');
       return sendAliyunError(event, args.channel, error);
     }
   }
 
   async server_traffic(args, event) {
+    const progress = progressSender(args, event);
     try {
-      const data = await aliyunService.getServerTraffic(args.data.account_id, args.data);
+      const data = await aliyunService.getServerTraffic(args.data.account_id, args.data, progress);
+      progress?.finish('ok', data);
       return pub.send_success(event, args.channel, data);
     } catch (error) {
+      progress?.finish(normalizeError(error).status || 'error');
       return sendAliyunError(event, args.channel, error);
     }
   }
@@ -294,10 +324,13 @@ class AliyunController extends Controller {
   }
 
   async domain_list(args, event) {
+    const progress = progressSender(args, event);
     try {
-      const data = await aliyunService.listDomains(args.data.account_id, args.data);
+      const data = await aliyunService.listDomains(args.data.account_id, args.data, progress);
+      progress?.finish('ok', data);
       return pub.send_success(event, args.channel, data);
     } catch (error) {
+      progress?.finish(normalizeError(error).status || 'error');
       return sendAliyunError(event, args.channel, error);
     }
   }
@@ -534,10 +567,13 @@ class AliyunController extends Controller {
   }
 
   async cdn_domain_list(args, event) {
+    const progress = progressSender(args, event);
     try {
-      const data = await aliyunService.listCdnDomains(args.data.account_id, args.data);
+      const data = await aliyunService.listCdnDomains(args.data.account_id, args.data, progress);
+      progress?.finish('ok', data);
       return pub.send_success(event, args.channel, data);
     } catch (error) {
+      progress?.finish(normalizeError(error).status || 'error');
       return sendAliyunError(event, args.channel, error);
     }
   }
@@ -618,8 +654,15 @@ class AliyunController extends Controller {
   }
 
   async oss_bucket_list(args, event) {
-    try { return pub.send_success(event, args.channel, await aliyunService.listOssBuckets(args.data.account_id, args.data)); }
-    catch (error) { return sendAliyunError(event, args.channel, error); }
+    const progress = progressSender(args, event);
+    try {
+      const data = await aliyunService.listOssBuckets(args.data.account_id, args.data, progress);
+      progress?.finish('ok', data);
+      return pub.send_success(event, args.channel, data);
+    } catch (error) {
+      progress?.finish(normalizeError(error).status || 'error');
+      return sendAliyunError(event, args.channel, error);
+    }
   }
 
   async oss_bucket_create(args, event) {
