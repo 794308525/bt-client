@@ -1,6 +1,6 @@
 <template>
 	<div class="flex flex-1 min-w-0">
-		<div class="tabs-container flex-1 min-w-0" @click="handleClick">
+		<div class="tabs-container flex-1 min-w-0" :class="{ 'receiving-panel-drag': receivingPanelDrag }" @click="handleClick" @dragover="onPanelDragOver" @drop="onPanelDrop">
 			<div class="flex">
 				<tabsMenu
 					ref="tabChrome"
@@ -10,6 +10,9 @@
 					@click="showPanelView"
 					@remove="deletePanel"
 					@refresh="refreshPanel"
+					@dragstart="startWindowDrag"
+					@dragging="moveWindowDrag"
+					@dragend="endWindowDrag"
 					@contextmenu="openMenu" />
 			</div>
 		</div>
@@ -57,6 +60,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { common, routes, ipc } from '@api/http'
 import { Download, Setting } from '@element-plus/icons-vue'
 import { pub } from '@utils/tools'
+import { connectPanelWindow } from '@utils/panelWindow'
 
 const route = useRoute()
 const router = useRouter()
@@ -70,6 +74,50 @@ const noXtermRouter = ref(true)
 const downloadFile = ref<{ percent?: number }>({})
 const endTips = ref('')
 const showLoginPopover = ref(false)
+const receivingPanelDrag = ref(false)
+const panelDragPrefix = 'huanyu-panel:'
+const onPanelDragOver = (event: DragEvent) => {
+	if (receivingPanelDrag.value && event.dataTransfer?.types.includes('text/plain')) event.preventDefault()
+}
+const onPanelDrop = (event: DragEvent) => {
+	const data = event.dataTransfer?.getData('text/plain') || ''
+	if (!receivingPanelDrag.value || !data.startsWith(panelDragPrefix)) return
+	event.preventDefault()
+	ipc.send('panel-window-drop', data.slice(panelDragPrefix.length))
+}
+const onPanelDragging = (_event: any, active: boolean) => { receivingPanelDrag.value = active }
+const onPanelRetry = (_event: any, panel: any) => { connectPanelWindow(panel).catch(() => {}) }
+
+const startWindowDrag = (_event: Event, tab: any) => {
+	ipc.send('panel-window-drag-start', { key: tab.key, id: tab.id, label: tab.label })
+}
+let lastDragMove = 0
+const moveWindowDrag = (event: MouseEvent) => {
+	const now = Date.now()
+	if (now - lastDragMove < 24) return
+	lastDragMove = now
+	ipc.send('panel-window-drag-move', { x: event.screenX, y: event.screenY })
+}
+const endWindowDrag = () => {
+	ipc.send('panel-window-drag-end')
+}
+const onPanelDetached = (_event: any, key: string) => {
+	const wasActive = panelActive.value === key
+	tabChrome.value.removeTab(key, true)
+	if (wasActive && route.path.includes('details')) {
+		const next = panelList.value.find(item => item.key === panelActive.value)
+		if (next) router.push(`/details/${next.id}&${next.key}`)
+		else router.push('/home')
+	}
+}
+const onPanelAttached = (_event: any, tab: any) => {
+	if (!panelList.value.some(item => item.key === tab.key)) tabChrome.value.addTab({ ...tab, favico: () => ' ' })
+	panelActive.value = tab.key
+	router.push(`/details/${tab.id}&${tab.key}`).then(() => {
+		common.send(routes.window.show.path, { view_key: tab.key })
+		panelViewBounds()
+	})
+}
 
 const openMenu = (event: MouseEvent, tab: any) => {
 	if (tab.loading || tab.error) return
@@ -218,6 +266,10 @@ const deletePanel = (tab: any, index: number) => {
 	})
 }
 onMounted(() => {
+	ipc.on('panel-window-retry', onPanelRetry)
+	ipc.on('panel-window-dragging', onPanelDragging)
+	ipc.on('panel-window-removed', onPanelDetached)
+	ipc.on('panel-window-attached', onPanelAttached)
 	if (route.path == '/xterm') {
 		noXtermRouter.value = false
 	}
@@ -226,12 +278,19 @@ onMounted(() => {
 })
 // 在组件卸载时移除事件监听
 onUnmounted(() => {
+	ipc.removeListener('panel-window-retry', onPanelRetry)
+	ipc.removeListener('panel-window-dragging', onPanelDragging)
+	ipc.removeListener('panel-window-removed', onPanelDetached)
+	ipc.removeListener('panel-window-attached', onPanelAttached)
   ipc.removeAllListeners('duplicate-panel')
   ipc.removeAllListeners('close-panel')
 })
 </script>
 
 <style lang="sass" scoped>
+.tabs-container.receiving-panel-drag
+	-webkit-app-region: no-drag
+	box-shadow: inset 0 -3px #78aaf0
 .titlebar-action
 	display: flex
 	align-items: center

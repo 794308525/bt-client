@@ -58,7 +58,7 @@ class DeviceProbe {
         state.status = 'unknown';
         state.failures = 0;
         state.nextProbeAt = 0;
-        state.callbacks = state.callbacks.filter((item) => item.version >= state.version);
+        this.cancelOlderCallbacks(state);
     }
 
     markReachable(panel) {
@@ -68,10 +68,18 @@ class DeviceProbe {
         state.failures = 0;
         state.nextProbeAt = Date.now() + ONLINE_CACHE_TIME;
         // 新的 API 成功结果已经替代旧失败请求，不再回放旧探测回调。
-        state.callbacks = state.callbacks.filter((item) => item.version >= state.version);
+        this.cancelOlderCallbacks(state);
     }
 
-    probe(panel, callback) {
+    cancelOlderCallbacks(state) {
+        const cancelled = state.callbacks.filter((item) => item.version < state.version);
+        state.callbacks = state.callbacks.filter((item) => item.version >= state.version);
+        cancelled.forEach((item) => {
+            if (typeof item.onCancel === 'function') item.onCancel();
+        });
+    }
+
+    probe(panel, callback, onCancel) {
         const state = this.getState(panel);
         const now = Date.now();
 
@@ -79,7 +87,7 @@ class DeviceProbe {
             return setImmediate(() => callback(state.status));
         }
 
-        state.callbacks.push({ callback: callback, version: state.version });
+        state.callbacks.push({ callback: callback, onCancel: onCancel, version: state.version });
         if (state.inFlight) return;
 
         state.inFlight = true;

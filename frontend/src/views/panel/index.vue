@@ -22,6 +22,19 @@
 					}}</el-button>
 					<el-button text class="panel-secondary-action" @click="importPanel">{{ pub.lang('导入') }}</el-button>
 					<el-button text class="panel-secondary-action" @click="exportPanel">{{ pub.lang('导出') }}</el-button>
+					<el-tooltip v-if="loadProgress.total && (loadProgress.mode !== 'background' || loadProgress.completed < loadProgress.total)" :content="loadProgressTooltip" :show-after="100" :enterable="false" placement="bottom">
+					<div class="panel-load-progress" :class="{ 'panel-load-progress--background': loadProgress.mode === 'background' }" aria-live="polite">
+						<div v-if="loadProgress.mode !== 'background'" class="panel-load-progress__text">
+							<strong>{{ loadProgress.completed === loadProgress.total ? pub.lang('检测完成') : pub.lang('正在检测') }} {{ loadProgress.completed }}/{{ loadProgress.total }}</strong>
+							<span>{{ pub.lang('进行中') }} {{ loadProgress.running }}</span>
+							<span>{{ pub.lang('排队') }} {{ loadProgress.queued }}</span>
+							<span v-if="loadProgress.failed" class="panel-load-progress__failed">{{ pub.lang('异常') }} {{ loadProgress.failed }}</span>
+						</div>
+						<div class="panel-load-progress__track" role="progressbar" :aria-label="pub.lang('当前分组检测进度')" :aria-valuenow="loadProgress.completed" :aria-valuemax="loadProgress.total" aria-valuemin="0">
+							<div class="panel-load-progress__fill" :style="{ width: `${loadProgress.completed / loadProgress.total * 100}%` }" />
+						</div>
+					</div>
+					</el-tooltip>
 				</div>
 				<div class="panel-toolbar flex items-center min-w-0">
 					<div class="panel-control panel-control--group flex items-center">
@@ -166,7 +179,8 @@
 							}"
 							@dragover.prevent="queuePanelMove(item.panel_id, $event)"
 							@drop.stop.prevent="finishPanelDrag"
-							@click="openPanelView(item, $event)">
+							@click="openPanelView(item, $event)"
+							@contextmenu.prevent="openPanelContextMenu(item)">
 							<el-card
 								class="card-panel-item "
 								:class="{
@@ -392,6 +406,7 @@ import { record_disk, set_panel_sort, type Panel_Params } from './controller'
 import { checkIp } from '@utils/is'
 
 import { common, routes, ipc } from '@api/http'
+import { openPanelWindow } from '@utils/panelWindow'
 
 const router = useRouter()
 const Message = useMessage() // 消息提示
@@ -414,6 +429,13 @@ const isActive = ref(false)
 const searchServic = ref('')
 const firstLoad = ref(true)
 const allPanelList = ref([]) as any
+const loadProgress = ref({ total: 0, completed: 0, running: 0, queued: 0, failed: 0, mode: 'foreground' })
+const loadProgressTooltip = computed(() => {
+	if (loadProgress.value.mode !== 'background') return pub.lang('当前分组的面板检测进度；异常表示本轮检测未成功')
+	const { completed, total, running, queued, failed } = loadProgress.value
+	return `${pub.lang('后台刷新当前分组')} · ${pub.lang('已检测')} ${completed}/${total} · ${pub.lang('进行中')} ${running} · ${pub.lang('排队')} ${queued} · ${pub.lang('异常')} ${failed}`
+})
+let panelLoadCycle = ''
 type SortMode = 'default' | 'latest' | 'earliest'
 const sortMode = ref<SortMode>('default')
 const sortOptions = [
@@ -889,6 +911,13 @@ const openPanelView = (item: any, ev?: any) => {
 		params: { id: item.panel_id, key: existingPanel?.key || String(Date.now()) },
 	})
 }
+const openPanelContextMenu = (item: any) => {
+	if (item.is_demo || !item.is_open || item.panelInfo.isError) return
+	ipc.send('panel-card-menu', item.panel_id)
+}
+const openPanelInNewWindow = (_event: any, id: number) => {
+	openPanelWindow(id).catch((error: any) => Message.error(error?.message || '独立窗口打开失败'))
+}
 // 删除面板
 const removingPanelIds = new Set<number>()
 const removePanel = async (item: any) => {
@@ -979,7 +1008,11 @@ const createDemoPanels = (count: number) => {
 	})
 }
 
+let panelListRequestVersion = 0
 const getPanelList = async (Gid?: number) => {
+	const requestVersion = ++panelListRequestVersion
+	panelLoadCycle = ''
+	loadProgress.value = { total: 0, completed: 0, running: 0, queued: 0, failed: 0, mode: 'foreground' }
 	isRquest.value = false
 	try {
 		if (Gid === currentGroupID.value) currentGroupID.value = -1 //当前分组被删除恢复至全部
@@ -987,6 +1020,7 @@ const getPanelList = async (Gid?: number) => {
 			route: routes.panel.list.path,
 			data: { limit: 9999, group_id: currentGroupID.value },
 		})
+		if (requestVersion !== panelListRequestVersion) return
 		const demoPanelRows = import.meta.env.DEV
 			? res.data.data.filter((item: any) => item.title?.startsWith('[演示]'))
 			: []
@@ -1039,11 +1073,17 @@ const getPanelList = async (Gid?: number) => {
 		})
 		allPanelList.value = nextPanelList
 		groupList.value = res.data.groups
+		panelLoadCycle = `${Date.now()}-${requestVersion}`
+		common.send(routes.panel.start_load.path, {
+			any_channel: 'panel_loads_recv',
+			cycle: panelLoadCycle,
+			panel_ids: nextPanelList.filter((item: any) => !item.is_demo).map((item: any) => item.panel_id),
+		}, () => {})
 		if (firstLoad.value) {
 			firstLoad.value = false
 		}
 	} finally {
-		isRquest.value = true
+		if (requestVersion === panelListRequestVersion) isRquest.value = true
 	}
 }
 // 授权状态异常处理
@@ -1063,13 +1103,8 @@ const switchGroup = (val: any) => {
 	getPanelList()
 }
 // 负载状态
-const updateBuffer = new Map(); // 用于暂存面板更新的 Map
-let updateTimer: ReturnType<typeof setTimeout> | null = null; // 去抖动计时器
-const UPDATE_DEBOUNCE_TIME = 100; // 去抖动时间，单位毫秒
-
-// 新增用于分批处理的队列和标志
-const processingQueue: Array<any> = []; // 用于分批处理的队列
-let animationFrameRequested = false; // 标记是否已请求下一帧动画
+const updateBuffer = new Map(); // 同一面板只保留最新结果
+let updateFrame: number | null = null
 const BATCH_SIZE = 10; // 每次处理的面板数量
 
 const applyPanelUpdate = (bufferedResult: any) => {
@@ -1080,7 +1115,7 @@ const applyPanelUpdate = (bufferedResult: any) => {
 	item.panelInfo = bufferedResult.data.msg
 		? Object.assign({}, { isError: true, errorMsg: bufferedResult.data.msg })
 		: bufferedResult.data
-	item.is_open = bufferedResult.is_open
+	if (typeof bufferedResult.is_open === 'boolean') item.is_open = bufferedResult.is_open
 	if (item.current_disk === '' && typeof bufferedResult.data.msg === 'undefined') {
 		item.current_disk = bufferedResult.data.disk[0].path
 	}
@@ -1097,22 +1132,14 @@ const applyPanelUpdate = (bufferedResult: any) => {
 }
 
 const processUpdatesInBatches = () => {
-    if (processingQueue.length === 0) {
-        animationFrameRequested = false; // 没有更多更新需要处理，重置标志
-        return;
-    }
-
-    // 每次处理一小批更新
-    const updatesToProcess = processingQueue.splice(0, BATCH_SIZE);
-
-    updatesToProcess.forEach(applyPanelUpdate);
-
-    // 如果队列中还有剩余项，请求下一帧动画继续处理
-    if (processingQueue.length > 0) {
-        requestAnimationFrame(processUpdatesInBatches);
-    } else {
-        animationFrameRequested = false; // 所有更新处理完毕
-    }
+	updateFrame = null
+	let processed = 0
+	for (const [id, result] of updateBuffer) {
+		updateBuffer.delete(id)
+		applyPanelUpdate(result)
+		if (++processed >= BATCH_SIZE) break
+	}
+	if (updateBuffer.size) updateFrame = requestAnimationFrame(processUpdatesInBatches)
 };
 
 const loadStatusSync = () => {
@@ -1128,33 +1155,12 @@ const loadStatusSync = () => {
 				Message.success(result.protocol_changed.msg)
 			}
 		}
-		// console.log(111); // 移除调试日志
-		// 存储最新的结果到缓冲区，如果同一 panel_id 有多个更新，只保留最新的
 		updateBuffer.set(result.panel_id, result);
-
-		// 清除任何现有的计时器
-		if (updateTimer) {
-			clearTimeout(updateTimer);
-		}
-
-		// 设置一个新的计时器，在短时间延迟后处理更新
-		updateTimer = setTimeout(() => {
-			// 将所有缓冲的更新移动到处理队列
-			updateBuffer.forEach((bufferedResult) => {
-				processingQueue.push(bufferedResult);
-			});
-			updateBuffer.clear(); // 处理完成后清空缓冲区
-
-			// 如果尚未请求动画帧，则请求一个并开始分批处理
-			if (!animationFrameRequested) {
-				animationFrameRequested = true;
-				requestAnimationFrame(processUpdatesInBatches);
-			}
-			updateTimer = null; // 重置计时器
-		}, UPDATE_DEBOUNCE_TIME);
+		if (updateFrame === null) updateFrame = requestAnimationFrame(processUpdatesInBatches)
 	});
-	let pdata = { any_channel: any_channel }
-	common.send(routes.panel.start_load.path, pdata, (result: any) => {})
+}
+const onPanelLoadProgress = (_event: any, result: any) => {
+	if (panelLoadCycle && result.cycle === panelLoadCycle) loadProgress.value = result
 }
 /**
  * @description 生成负载加载参数
@@ -1194,13 +1200,20 @@ const importPanel = () => {
 
 // 初始化
 onMounted(() => {
-	getPanelList()
+	ipc.on('panel-card-new-window', openPanelInNewWindow)
+	ipc.on('panel_load_progress', onPanelLoadProgress)
 	// 监听请求负载状态
 	loadStatusSync()
+	getPanelList()
 	updateSegmentIndicator(groupSegmentRef, groupIndicatorStyle)
 	updateSegmentIndicator(sortSegmentRef, sortIndicatorStyle)
 })
 onUnmounted(() => {
+	panelListRequestVersion++
+	if (updateFrame !== null) cancelAnimationFrame(updateFrame)
+	updateBuffer.clear()
+	ipc.removeListener('panel-card-new-window', openPanelInNewWindow)
+	ipc.removeListener('panel_load_progress', onPanelLoadProgress)
 	sortSwitchToken += 1
 	clearSortAnimations()
 	dragAnimations.forEach(animation => animation.cancel())
@@ -1241,9 +1254,12 @@ onUnmounted(() => {
 .panel__header {
 	min-width: 0;
 	gap: 2.4rem;
+	flex-wrap: wrap;
 }
 .panel-primary-actions {
 	min-width: 0;
+	flex-wrap: wrap;
+	row-gap: 0.6rem;
 
 	.panel-brand {
 		margin-right: 1.6rem;
@@ -1298,6 +1314,43 @@ onUnmounted(() => {
 			background-color: var(--el-color-primary-light-9);
 		}
 	}
+}
+.panel-load-progress {
+	width: 25rem;
+	max-width: 100%;
+	margin-left: 2rem;
+	color: var(--el-text-color-secondary);
+	font-size: 1.1rem;
+	font-variant-numeric: tabular-nums;
+}
+.panel-load-progress__text {
+	display: flex;
+	justify-content: space-between;
+	gap: 0.7rem;
+	white-space: nowrap;
+	strong { color: var(--el-text-color-regular); font-weight: 600; }
+}
+.panel-load-progress__failed { color: var(--el-color-danger); }
+.panel-load-progress__track {
+	height: 0.4rem;
+	margin-top: 0.6rem;
+	overflow: hidden;
+	border-radius: 1rem;
+	background: var(--el-fill-color-light);
+}
+.panel-load-progress__fill {
+	height: 100%;
+	border-radius: inherit;
+	background: #20a53a;
+	transition: width 0.2s ease;
+}
+.panel-load-progress--background {
+	display: flex;
+	align-items: center;
+	width: 12rem;
+	min-height: 2.4rem;
+	opacity: 0.55;
+	.panel-load-progress__track { width: 100%; margin-top: 0; }
 }
 .panel-toolbar {
 	max-width: 100%;
@@ -1500,6 +1553,7 @@ onUnmounted(() => {
 	.panel-toolbar {
 		width: 100%;
 	}
+	.panel-load-progress { margin-left: auto; }
 
 	.panel-toolbar {
 		justify-content: flex-start;
@@ -1579,6 +1633,8 @@ onUnmounted(() => {
 	}
 }
 @media (max-width: 760px) {
+	.panel-load-progress { width: 100%; margin-left: 0; }
+	.panel-load-progress--background { width: 12rem; }
 	.panel-primary-actions {
 		align-items: flex-start;
 		flex-wrap: wrap;

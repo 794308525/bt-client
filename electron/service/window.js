@@ -616,13 +616,13 @@ class WindowService extends Service {
             if (win instanceof BrowserWindow){
                 win.removeBrowserView(win.searchViewObj)
             }else{
-                Electron.mainWindow.removeBrowserView(win.searchViewObj)
+                (win.ownerWindow || Electron.mainWindow).removeBrowserView(win.searchViewObj)
             }
             win.searchViewObj.webContents.destroy()
             win.searchViewObj = null
 
             // 取消事件监听
-            ipcMain.removeAllListeners('close-search-view' + win.view_key);
+            ipcMain.removeAllListeners('close-search-view-' + win.view_key);
             ipcMain.removeAllListeners('search-' + win.view_key);
         }
     }
@@ -670,7 +670,7 @@ class WindowService extends Service {
         if (win instanceof BrowserWindow){
             win.addBrowserView(win.searchViewObj)
         }else{
-            Electron.mainWindow.addBrowserView(win.searchViewObj)
+            (win.ownerWindow || Electron.mainWindow).addBrowserView(win.searchViewObj)
         }
         
         win.searchViewObj.webContents.loadURL('file://' + pub.get_public_path() + '/html/search.html?view_key=' + win.view_key);

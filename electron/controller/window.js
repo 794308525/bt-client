@@ -52,6 +52,7 @@ class WindowController extends Controller {
 
     // macOS 的坐标依赖父窗口，延迟挂载的视图必须在挂载后重新设置尺寸。
     attachPanelView(mainWindow, panelView) {
+        if (panelView.ownerWindow && panelView.ownerWindow !== mainWindow) return;
         mainWindow.setBrowserView(panelView);
         if (panelView.view_bounds) panelView.setBounds(panelView.view_bounds);
         if (panelView.auto_resize) panelView.setAutoResize(panelView.auto_resize);
@@ -79,9 +80,11 @@ class WindowController extends Controller {
         const view_key = args.data.view_key;
         let options = args.data.options;
         const proxy_id = args.data.proxy_id || 0;
-        const show = args.data.show !== false;
+        const show = args.data.show !== false && !args.data.owner_window_id;
 
-        const mainWindow = Electron.mainWindow;
+        const mainWindow = args.data.owner_window_id
+            ? (event.sender === Electron.mainWindow?.webContents && require('../service/panel-windows.js').panelWindows.getLoadingWindow(args.data.owner_window_id, view_key))
+            : Electron.mainWindow;
         if (!mainWindow) return pub.send_error(event, channel, pub.lang('主窗口不存在'));
 
         if (global.PanelViews[view_key]) {
@@ -104,6 +107,7 @@ class WindowController extends Controller {
         panelView.is_show = show;
         panelView.loaded = false;
         panelView.view_key = view_key;
+        panelView.ownerWindow = mainWindow;
         if (show) {
             ShowKey = view_key;
             this.hide_load();

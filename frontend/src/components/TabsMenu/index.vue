@@ -176,7 +176,6 @@ export default defineComponent({
 			if (isMousedownActive) {
 				emit('update:modelValue', tab.key);
 			}
-			emit('dragstart', e, tab, i);
 		};
 
 		/**
@@ -275,15 +274,18 @@ export default defineComponent({
 		const handleDragEnd = (e: Event, tab: Tab, i: number) => {
 			const { _instance } = tab;
 			const { emit } = context;
+			emit('dragend', e, tab, i);
 
-			if (_instance.position.x === 0) return;
+			// 即使只向上下拖动也要通知外层，以便将标签拖出窗口。
+			if (_instance.position.x === 0) {
+				return;
+			}
 			setTimeout(() => {
 				_instance.element.classList.add('move');
 				_instance.setPosition(tab._x, 0);
 			}, 50);
 			setTimeout(() => {
 				_instance.element.classList.remove('move');
-				emit('dragend', e, tab, i);
 			}, 200);
 			return false;
 		};
@@ -327,7 +329,7 @@ export default defineComponent({
 		 * @param tab 当前命中 tab
 		 * @param i 当前命中 tab 的下标
 		 */
-		const handleDelete = (tab: Tab, i: number) => {
+		const handleDelete = (tab: Tab, i: number, detach = false) => {
 			const { tabs, modelValue, onClose } = props;
 			const { emit } = context;
 			const index = tabs.findIndex(item => item.key === modelValue);
@@ -351,7 +353,7 @@ export default defineComponent({
 				emit('update:modelValue', null);
 			}
 			tabs.splice(i, 1);
-			emit('remove', tab, i);
+			if (!detach) emit('remove', tab, i);
 
 			nextTick(() => {
 				doLayout();
@@ -390,18 +392,18 @@ export default defineComponent({
 		 * 主动移除 tab
 		 * @param tabKey 如果为数字则判定为用下标删除
 		 */
-		const removeTab = (tabKey: string | number) => {
+		const removeTab = (tabKey: string | number, detach = false) => {
 			const { tabs } = props;
 
 			if (typeof tabKey === 'number') {
 				const index: number = tabKey;
 				const tab = tabs[index];
-				handleDelete(tab, index);
+				handleDelete(tab, index, detach);
 			} else {
 				const index: number = tabs.findIndex(item => item.key === tabKey);
 				const tab: Tab | undefined = tabs.find(item => item.key === tabKey);
 				if (tab) {
-					handleDelete(tab, index);
+					handleDelete(tab, index, detach);
 				}
 			}
 		};
@@ -504,6 +506,7 @@ export default defineComponent({
 			tab._instance.setPosition(x, 0);
 			// 绑定拖拽事件
 			tab._instance.on('pointerDown', (e: Event) => handlePointerDown(e, tab, i));
+			tab._instance.on('dragStart', (e: Event) => context.emit('dragstart', e, tab, i));
 			tab._instance.on('dragMove', (e: Event) => handleDragMove(e, tab, i));
 			tab._instance.on('dragEnd', (e: Event) => handleDragEnd(e, tab, i));
 			tab._instance.on('staticClick', (e: Event) => handleClick(e, tab, i));

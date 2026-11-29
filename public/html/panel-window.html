@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>寰宇运维</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:13px -apple-system,BlinkMacSystemFont,"Microsoft YaHei",sans-serif}.bar{height:40px;background:#d3e3fd;display:flex;-webkit-app-region:drag}.tabs{display:flex;flex:1;min-width:0;padding-left:8px;overflow:hidden;-webkit-app-region:drag}.tab{display:flex;align-items:center;gap:8px;width:210px;max-width:210px;min-width:90px;padding:0 12px;cursor:pointer;border-radius:5px 5px 0 0;-webkit-app-region:no-drag}.tab.active{background:white}.label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}.close,.control{border:0;background:transparent;cursor:pointer;font-size:16px}.controls{display:flex;-webkit-app-region:no-drag}.control{width:46px}.control:hover,.close:hover{background:#aec8f1}.close:hover{border-radius:4px}
+.tabs.receiving{ -webkit-app-region:no-drag;box-shadow:inset 0 -3px #78aaf0 }
+.status{height:calc(100vh - 40px);display:flex;align-items:center;justify-content:center;flex-direction:column;gap:14px;color:#6b7280}.status[hidden]{display:none}.status button{border:0;border-radius:4px;background:#409eff;color:#fff;padding:7px 18px;cursor:pointer}
+</style>
+</head>
+<body><div class="bar"><div class="tabs" id="tabs"></div><div class="controls"><button class="control" data-action="minimize" title="最小化">−</button><button class="control" data-action="maximize" title="最大化">□</button><button class="control" data-action="close-window" title="关闭">×</button></div></div><div class="status" id="status" hidden><span id="status-text"></span><button id="retry" hidden>重试</button></div>
+<script>
+const { ipcRenderer } = require('electron');
+const tabs = document.getElementById('tabs');
+const status = document.getElementById('status');
+const statusText = document.getElementById('status-text');
+const retry = document.getElementById('retry');
+let dragging = null;
+const dragPrefix = 'huanyu-panel:';
+ipcRenderer.on('panel-window-dragging', (_, active) => tabs.classList.toggle('receiving', active));
+tabs.addEventListener('dragover', e => { if (tabs.classList.contains('receiving') && e.dataTransfer.types.includes('text/plain')) e.preventDefault(); });
+tabs.addEventListener('drop', e => {
+    const data = e.dataTransfer.getData('text/plain');
+    if (!tabs.classList.contains('receiving') || !data.startsWith(dragPrefix)) return;
+    e.preventDefault();
+    ipcRenderer.send('panel-window-drop', data.slice(dragPrefix.length));
+});
+ipcRenderer.on('panel-window-state', (_, state) => {
+    const active = state.tabs.find(tab => tab.key === state.active);
+    status.hidden = !active || (!active.loading && !active.error);
+    statusText.textContent = active?.error || active?.loadingText || '正在连接面板';
+    retry.hidden = !active?.error;
+    retry.onclick = () => ipcRenderer.send('panel-window-action', 'retry', active.key);
+    tabs.replaceChildren();
+    for (const tab of state.tabs) {
+        const el = document.createElement('div');
+        el.className = 'tab' + (tab.key === state.active ? ' active' : '');
+        el.draggable = true;
+        const icon = document.createElement('span'); icon.textContent = '🛡';
+        const label = document.createElement('span'); label.className = 'label'; label.textContent = tab.label;
+        const close = document.createElement('button'); close.className = 'close'; close.textContent = '×'; close.title = '关闭标签';
+        close.onclick = e => { e.stopPropagation(); ipcRenderer.send('panel-window-action', 'close', tab.key); };
+        el.append(icon, label, close);
+        el.onclick = () => ipcRenderer.send('panel-window-action', 'select', tab.key);
+        el.ondblclick = () => ipcRenderer.send('panel-window-action', 'reload', tab.key);
+        el.ondragstart = e => { dragging = tab; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', dragPrefix + tab.key); ipcRenderer.send('panel-window-drag-start', tab, true); };
+        el.ondragover = e => e.preventDefault();
+        el.ondrop = e => { e.preventDefault(); if (dragging && dragging.key !== tab.key) ipcRenderer.send('panel-window-reorder', dragging.key, tab.key); };
+        el.ondragend = () => { if (dragging) ipcRenderer.send('panel-window-drag-end'); dragging = null; };
+        tabs.append(el);
+    }
+});
+document.querySelectorAll('[data-action]').forEach(button => button.onclick = () => ipcRenderer.send('panel-window-action', button.dataset.action));
+</script></body></html>

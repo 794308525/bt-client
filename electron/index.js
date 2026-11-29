@@ -8,6 +8,7 @@ const { siteInspector } = require('./service/site-inspector.js');
 const { recordCheckService } = require('./service/dns-record-check.js');
 const { serverSshService } = require('./service/server-ssh.js');
 const { tencentSshService } = require('./service/tencent-ssh.js');
+const { panelWindows } = require('./service/panel-windows.js');
 
 
 class Index extends Application {
@@ -47,6 +48,7 @@ class Index extends Application {
     // 延迟加载，无白屏
     const winOpt = this.config.windowsOption;
     const win = this.electron.mainWindow;
+    panelWindows.init(win);
     // 设置窗口大小和位置
     let window = pub.C('window');
     if (window && window.size) {

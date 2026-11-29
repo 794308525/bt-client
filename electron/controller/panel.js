@@ -5,6 +5,7 @@ const { pub } = require("../class/public.js");
 const { PanelApi } = require("../class/panel_api.js");
 const { PanelApp } = require("../class/panel_app.js");
 const { DeviceProbe } = require("../class/device_probe.js");
+const { PanelLoadQueue } = require("../class/panel_load_queue.js");
 const { panelSshService } = require('../service/panel-ssh');
 const { dialog } = require('electron');
 const Electron = require('ee-core/electron');
@@ -12,7 +13,6 @@ const Services = require('ee-core/services');
 const os = require("os");
 const { glob } = require('fs');
 global.PanelLoadStatus = { status: false, last_time: 0 }; // 面板负载信息获取状态
-global.PanelActionTime = 0; // 面板操作时间
 const PANEL_PROTOCOL_PROBE_COOLDOWN = 60 * 1000; // 协议探测失败后的冷却时间
 
 /**
@@ -24,10 +24,22 @@ class PanelController extends Controller {
     super(ctx);
     this.TABLE = 'panel_info';
     this.protocolProbeTimes = new Map();
-    this.panelLoadInFlight = new Set();
+    this.panelLoadPanels = [];
+    this.panelLoadCycle = null;
+    this.panelLoadMode = 'foreground';
+    this.panelMetadataInFlight = new Set();
+    this.panelLoadQueue = new PanelLoadQueue((panel, done) => {
+      this.sync_load('panel_loads_recv', panel, null, false, done);
+    }, 8, progress => {
+      try {
+        const contents = Electron.mainWindow && Electron.mainWindow.webContents;
+        if (contents && !contents.isDestroyed()) {
+          contents.send('panel_load_progress', { ...progress, cycle: this.panelLoadCycle, mode: this.panelLoadMode });
+        }
+      } catch (error) { pub.log('panel load progress error:', error.message); }
+    });
     this.panelLoadTimer = null;
     this.deviceProbe = new DeviceProbe({ timeout: 2500, maxConcurrent: 10 });
-    global.PanelActionTime = pub.time();
   }
 
   async ssh_info(args, event) {
@@ -1336,14 +1348,14 @@ class PanelController extends Controller {
     let that = this;
     let p;
     let completed = false;
-    const complete = () => {
+    const complete = (status) => {
       if (completed) return;
       completed = true;
-      if (typeof on_complete === 'function') on_complete();
+      if (typeof on_complete === 'function') on_complete(status);
     };
     const sync_error = (message) => {
       const error = new Error(message);
-      complete();
+      complete('failed');
       if (callback) return callback(null, error);
       return undefined;
     };
@@ -1375,7 +1387,7 @@ class PanelController extends Controller {
       const device_status = connection_state ? connection_state.device_status : 'online';
       const panel_status = connection_state ? connection_state.panel_status : 'online';
       if (res && res.status === false){
-				complete();
+				complete('failed');
 				// -2表示获取不到授权状态，如果获取不到服务器状态和授权状态，直接将其设置为免费版
 				if(panel.ov === -1) pub.M(that.TABLE).where('panel_id=?', panel.panel_id).update({ ov: 0 })
 				if(panel.status === 0) {
@@ -1402,7 +1414,7 @@ class PanelController extends Controller {
 				panel.ov = pub.M(that.TABLE).where('panel_id=?', panel.panel_id).getField('ov');
 			}
       if (err) {
-			complete();
+			complete('failed');
         return Electron.mainWindow.webContents.send(channel, {
           panel_id: panel.panel_id,
           ov: panel.ov,
@@ -1420,8 +1432,10 @@ class PanelController extends Controller {
 					pub.M(that.TABLE).where('panel_id=?', panel.panel_id).update({ status: 0 });
 					that.update_global_panel_param(panel.panel_id, { status: 0 }); // 更新全局面板状态
         }
-        if(!panel.server_id){
+        const metadataKey = String(panel.panel_id || panel.url);
+        if(!panel.server_id && !that.panelMetadataInFlight.has(metadataKey)){
           // 获取server_id
+          that.panelMetadataInFlight.add(metadataKey);
           try {
             client.get_server_id(function(server_id,version,is_aaPanel){
               try {
@@ -1445,26 +1459,25 @@ class PanelController extends Controller {
               if(!is_aaPanel) Services.get('user').getPanelOv(); // 同步面板信息
             }
               } finally {
-                complete();
+                that.panelMetadataInFlight.delete(metadataKey);
               }
             });
           } catch (e) {
-            complete();
+            that.panelMetadataInFlight.delete(metadataKey);
           }
-        } else {
-          complete();
         }
+        complete();
 
         // 将最新的面板信息返回给前端
 				// res.title = panel.title;
 				
         // 发送负载信息到前端
         try {
-          if (channel && (force_send || Electron.mainWindow.isFocused())) {
+          if (channel && Electron.mainWindow && !Electron.mainWindow.isDestroyed()) {
             let result = {
               panel_id: panel.panel_id,
               ov: panel.ov,
-              is_open: panel.is_open,
+              is_open: panel.is_open !== false,
               status: 0,
               device_status: 'online',
               panel_status: 'online',
@@ -1477,7 +1490,7 @@ class PanelController extends Controller {
           pub.log('sync load error:', err.message);
         }
       }
-      if (!res) complete();
+      if (!res) complete('failed');
     };
 
     const handle_failed_request = function (client, res, err) {
@@ -1494,7 +1507,7 @@ class PanelController extends Controller {
           device_status: device_status,
           panel_status: device_status === 'online' ? 'error' : 'unknown'
         });
-      });
+      }, () => complete('cancelled'));
     };
 
     p.get_network(function (res, err) {
@@ -1560,27 +1573,14 @@ class PanelController extends Controller {
 
       const time = pub.time();
       global.PanelLoadStatus.last_time = time;
-      const last_time = time - global.PanelActionTime;
-      if (Electron.mainWindow.isFocused() && last_time < 600
+      if (Electron.mainWindow.isFocused()
         && Electron.mainWindow.webContents.getURL().split("#")[1] === '/home') {
-        if (!Array.isArray(global.PanelList)) {
-          const db_obj = pub.M(this.TABLE);
-          global.PanelList = db_obj.select();
-          db_obj.close();
+        // Finish the current queue before starting another cycle, so slow panels cannot starve later ones.
+        if (this.panelLoadPanels.length && this.panelLoadQueue.finished.size === this.panelLoadQueue.selected.size) {
+          this.panelLoadMode = 'background';
+          this.panelLoadQueue.replace(this.panelLoadPanels);
         }
-        global.PanelList.forEach((panel, index) => {
-          setTimeout(() => {
-            if (!global.PanelLoadStatus.status) return;
-            const panel_key = String(panel.panel_id || panel.url);
-            if (this.panelLoadInFlight.has(panel_key)) return;
-            this.panelLoadInFlight.add(panel_key);
-            this.sync_load('panel_loads_recv', panel, null, false, () => {
-              this.panelLoadInFlight.delete(panel_key);
-            });
-          }, index * 100);
-        });
       }
-      global.PanelLoadsCount++;
       this.get_loads();
     }, 10000);
   }
@@ -1594,25 +1594,21 @@ class PanelController extends Controller {
    */
   async start_load(args, event) {
     let channel = args.channel;
-    let any_channel = args.data.any_channel;
     let time = pub.time();
-    // 如果已经启动，且处在活跃状态，不再启动新的
-    if (global.PanelLoadStatus.status == true && time - global.PanelLoadStatus.last_time < 60) {
-      pub.log('start load exist');
-      return pub.send_error(event, args.channel, pub.lang('负载信息获取已经启动'));
+    this.panelLoadCycle = args.data.cycle || null;
+    this.panelLoadMode = 'foreground';
+    const ids = Array.isArray(args.data.panel_ids) ? new Set(args.data.panel_ids.map(String)) : null;
+    if (ids) {
+      const panels = pub.M(this.TABLE).select();
+      const byId = new Map(panels.map(panel => [String(panel.panel_id), panel]));
+      this.panelLoadPanels = Array.from(ids, id => byId.get(id)).filter(Boolean);
+    } else {
+      this.panelLoadPanels = Array.isArray(global.PanelList) ? global.PanelList : [];
     }
-
-    // let that = this;
-
-
-    // 启动同步
-    if (!global.PanelLoadStatus.status) {
-      // 设置启动状态
-      global.PanelLoadStatus.status = true;
-      global.PanelLoadStatus.last_time = time;
-      this.get_loads();
-      pub.log('start load');
-    }
+    global.PanelLoadStatus.status = true;
+    global.PanelLoadStatus.last_time = time;
+    this.panelLoadQueue.replace(this.panelLoadPanels);
+    this.get_loads();
 
     return pub.send_success(event, channel, pub.lang('负载信息同步已经启动'));
   }
@@ -1627,6 +1623,7 @@ class PanelController extends Controller {
       return pub.send_error(event, args.channel, pub.lang('未启动负载信息获取'));
     }
     global.PanelLoadStatus.status = false;
+    this.panelLoadQueue.stop();
     if (this.panelLoadTimer) {
       clearTimeout(this.panelLoadTimer);
       this.panelLoadTimer = null;
