@@ -1,5 +1,6 @@
 const { app: electronApp } = require('electron');
-const autoUpdater = process.mas ? null : require('electron-updater').autoUpdater;
+// Windows 安装版使用本项目的安装包更新，禁止从原版更新源覆盖安装。
+const autoUpdater = process.mas || process.platform === 'win32' ? null : require('electron-updater').autoUpdater;
 const is = require('ee-core/utils/is');
 const Log = require('ee-core/log');
 const Conf = require('ee-core/config');
@@ -20,7 +21,7 @@ class AutoUpdaterAddon {
    * 创建
    */
   create () {
-    if (process.mas) return;
+    if (!autoUpdater) return;
     Log.info('[autoUpdater] load');
     const cfg = Conf.getValue('addons.autoUpdater');
     if ((is.windows() && cfg.windows)
@@ -122,7 +123,7 @@ class AutoUpdaterAddon {
    * 检查更新
    */
   checkUpdate () {
-    if (process.mas) return;
+    if (!autoUpdater) return;
     autoUpdater.checkForUpdates();
   }
   
@@ -130,7 +131,7 @@ class AutoUpdaterAddon {
    * 下载更新
    */
   download () {
-    if (process.mas) return;
+    if (!autoUpdater) return;
     autoUpdater.downloadUpdate();
   }
 

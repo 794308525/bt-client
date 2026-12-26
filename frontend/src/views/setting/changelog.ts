@@ -1,5 +1,10 @@
 export const changelog = [
 	{
+		version: 'unreleased',
+		date: '2026-12-26',
+		changes: ['Windows 安装版卸载时保留本地业务数据，后续通过新版安装包手动更新，避免被原版客户端覆盖。'],
+	},
+	{
 		version: '1.2.25',
 		date: '2026-12-26',
 		changes: [

@@ -27,7 +27,7 @@
     "to": "extraResources"
   },
   "nsis": {
-    "deleteAppDataOnUninstall":true,
+    "deleteAppDataOnUninstall": false,
     "oneClick": false,
     "allowElevation": true,
     "allowToChangeInstallationDirectory": true,

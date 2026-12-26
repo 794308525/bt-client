@@ -4,7 +4,7 @@ const { pub } = require("../class/public.js");
 const path = require('path');
 const fs = require('fs');
 const Services = require('ee-core/services');
-const autoUpdater = process.mas ? null : require('electron-updater').autoUpdater;
+const autoUpdater = process.mas || process.platform === 'win32' ? null : require('electron-updater').autoUpdater;
 const { exclusive, updateJson, processPaths } = require('../class/application-data');
 const { passwordConfig, applyPasswordConfig, writePasswordJournal, removePasswordJournal } = require('../class/password-change');
 const { Sqlite } = require('../class/sqlite');
@@ -398,6 +398,9 @@ class IndexController extends Controller {
         let channel = args.channel;
         if (process.mas) {
             return pub.send_success_msg(event,channel,pub.lang('请通过 Mac App Store 获取应用更新'));
+        }
+        if (process.platform === 'win32') {
+            return pub.send_success_msg(event,channel,pub.lang('请下载新版寰宇运维 Windows 安装包进行更新'));
         }
         autoUpdater.checkForUpdates();
 
