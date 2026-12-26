@@ -316,7 +316,16 @@ interface AliyunAccount {
 	resource_status: ResourceStatus
 }
 
-type ResourceStatusKey = 'balance' | 'server' | 'domain' | 'esa' | 'cdn' | 'oss'
+const resourceNames = {
+	balance: pub.lang('余额'),
+	server: pub.lang('服务器'),
+	domain: pub.lang('域名'),
+	esa: 'ESA',
+	cdn: 'CDN',
+	oss: 'OSS',
+}
+type ResourceStatusKey = keyof typeof resourceNames
+const resourceKeys = Object.keys(resourceNames) as ResourceStatusKey[]
 type ResourceStatus = Partial<Record<ResourceStatusKey, string>>
 
 type SortMode = 'default' | 'latest' | 'earliest'
@@ -596,7 +605,7 @@ const runAccountRefresh = async (id: number, force: boolean, entry: AccountRefre
 				refreshPhases.set(id, { stage: progress.stage, completed: progress.stage === 'queued' ? [] : phase.completed })
 				return
 			}
-			if (progress.stage !== 'resource' || !['balance', 'server', 'domain', 'esa', 'cdn', 'oss'].includes(progress.key)) return
+			if (progress.stage !== 'resource' || !resourceKeys.includes(progress.key)) return
 			const key = progress.key as ResourceStatusKey
 			refreshPhases.set(id, { stage: 'started', completed: phase.completed.includes(key) ? phase.completed : [...phase.completed, key] })
 			const index = accountList.value.findIndex(item => item.account_id === id)
@@ -791,7 +800,12 @@ const formatRefreshTime = (time: number) => {
 const refreshProgressText = (id: number) => {
 	const phase = refreshPhases.get(id)
 	if (!phase) return ''
-	return phase.stage === 'queued' ? pub.lang('排队中') : pub.lang('更新中 {}/6', phase.completed.length)
+	if (phase.stage === 'queued') return pub.lang('排队中')
+	if (phase.completed.length === resourceKeys.length - 1) {
+		const pending = resourceKeys.find(key => !phase.completed.includes(key))
+		if (pending) return pub.lang('正在更新{}', resourceNames[pending])
+	}
+	return pub.lang('更新中 {}/{}', phase.completed.length, resourceKeys.length)
 }
 
 const formatCount = (count: number) => (Number(count) >= 0 ? Number(count) : '--')

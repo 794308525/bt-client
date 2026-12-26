@@ -37,8 +37,11 @@ const ESA_LOG_MAX_UNCOMPRESSED_BYTES = 64 * 1024 * 1024;
 const ESA_ANALYTICS_MIN_INTERVAL = 1200;
 const ESA_ANALYTICS_RETRY_COUNT = 1;
 const REGION_TTL = 24 * 60 * 60;
-const SUMMARY_CONCURRENCY = 3;
-const MAX_ACCOUNT_REQUEST_CONCURRENCY = 4;
+const SUMMARY_CONCURRENCY = 12;
+const MAX_ACCOUNT_REQUEST_CONCURRENCY = 8;
+const SUMMARY_REGION_CONCURRENCY = 6;
+const EMPTY_REGION_TTL = 15 * 60;
+const SERVER_DISCOVERY_CONCURRENCY = 32;
 const MAX_REGION_CONCURRENCY = 3;
 const SERVER_REGION_CONCURRENCY = 6;
 const READ_RETRY_COUNT = 2;
@@ -64,8 +67,8 @@ const serverTrafficRequests = new Map();
 const serverTrafficProfiles = new Map();
 const runServerTrafficTask = createLimiter(6);
 const runSummaryTask = createLimiter(SUMMARY_CONCURRENCY);
-const runServerDiscoveryTask = createLimiter(SERVER_REGION_CONCURRENCY);
-const serverDiscoveryNextAt = new Map();
+const runServerDiscoveryTask = createLimiter(SERVER_DISCOVERY_CONCURRENCY);
+const requestNextAt = new Map();
 const runEsaLogDownload = createLimiter(ESA_LOG_DOWNLOAD_CONCURRENCY);
 const runEsaAnalyticsTask = { time_series: createLimiter(1), top: createLimiter(1) };
 const esaAnalyticsNextRequestAt = { time_series: 0, top: 0 };
@@ -356,7 +359,7 @@ function getResourceStatus(code, sourceMessage = '') {
   if (/userdisable|user.?disabled|account.?disabled|service.?disable|product.?disable|disabled/.test(lower)) return 'disabled';
   if (/overdue|arrearage|insufficientbalance|insufficient.?balance|balance.*insufficient|欠费/.test(lower)) return 'overdue';
   if (/accessdenied|accessforbidden|forbidden|unauthorized|nopermission|no permission|permissiondenied|无权|权限/.test(lower)) return 'permission_denied';
-  if (/throttl|flow control|rate.?limit|requestlimitexceeded|too.?many.?requests/.test(lower)) return 'rate_limited';
+  if (String(code) === '429' || /throttl|flow control|rate.?limit|requestlimitexceeded|too.?many.?requests|slowdown|qps.?limit/.test(lower)) return 'rate_limited';
   if (/quotaexceed|quota.*exceed|overlimit|too.?many|配额|上限/.test(lower)) return 'quota_exceeded';
   if (/timeout|timed out/.test(lower)) return 'timeout';
   if (/network|enotfound|econn|eai_again/.test(lower)) return 'network';
@@ -450,13 +453,17 @@ function createLimiter(limit) {
     while (active < limit && queue.length) {
       const task = queue.shift();
       active += 1;
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        active -= 1;
+        runNext();
+      };
       Promise.resolve()
-        .then(task.handler)
+        .then(() => task.handler(release))
         .then(task.resolve, task.reject)
-        .finally(() => {
-          active -= 1;
-          runNext();
-        });
+        .finally(release);
     }
   };
   return (handler, priority = false) => new Promise((resolve, reject) => {
@@ -476,11 +483,20 @@ function wait(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-// 各地域、接口分开限速；同一进程内账号共享预算，为其他客户端留出余量。
-async function paceServerDiscovery(key, handler, interval = 150) {
+// 复用 OSS 返回的归属信息，不为识别主账号额外发起请求。未获取时按本地账号隔离。
+function accountQuotaKey(account) {
+  const ownerId = listCache.get(`oss-buckets:${account.account_id}`)?.ownerId;
+  return ownerId ? `owner:${ownerId}` : `account:${account.account_id}`;
+}
+
+function instanceQuotaKey(account, source, regionId) {
+  return `${accountQuotaKey(account)}:${source}:instances:${regionId}`;
+}
+
+async function paceRequest(key, handler, interval = 150) {
   const now = Date.now();
-  const at = Math.max(now, serverDiscoveryNextAt.get(key) || 0);
-  serverDiscoveryNextAt.set(key, at + interval);
+  const at = Math.max(now, requestNextAt.get(key) || 0);
+  requestNextAt.set(key, at + interval);
   if (at > now) await wait(at - now);
   return handler();
 }
@@ -917,15 +933,17 @@ class AliyunService {
 
   createClients(account, regionId = 'cn-hangzhou') {
     const config = this.createConfig(account, regionId);
+    // 每个地域只会用到部分产品，按需创建并在本次调用内复用。
+    const clients = {};
     return {
-      bss: new Bss.default(config),
-      cdn: new Cdn.default(config),
-      actionTrail: new ActionTrail.default({ ...config, endpoint: 'actiontrail.cn-hangzhou.aliyuncs.com' }),
-      domain: new Domain.default({ ...config, endpoint: 'domain.aliyuncs.com' }),
-      dns: new AliDns.default({ ...config, endpoint: 'alidns.cn-hangzhou.aliyuncs.com' }),
-      ecs: new Ecs.default(config),
-      esa: new Esa.default(config),
-      sms: new Dysmsapi.default({ ...config, endpoint: 'dysmsapi.aliyuncs.com' }),
+      get bss() { return clients.bss ||= new Bss.default(config); },
+      get cdn() { return clients.cdn ||= new Cdn.default(config); },
+      get actionTrail() { return clients.actionTrail ||= new ActionTrail.default({ ...config, endpoint: 'actiontrail.cn-hangzhou.aliyuncs.com' }); },
+      get domain() { return clients.domain ||= new Domain.default({ ...config, endpoint: 'domain.aliyuncs.com' }); },
+      get dns() { return clients.dns ||= new AliDns.default({ ...config, endpoint: 'alidns.cn-hangzhou.aliyuncs.com' }); },
+      get ecs() { return clients.ecs ||= new Ecs.default(config); },
+      get esa() { return clients.esa ||= new Esa.default(config); },
+      get sms() { return clients.sms ||= new Dysmsapi.default({ ...config, endpoint: 'dysmsapi.aliyuncs.com' }); },
     };
   }
 
@@ -995,8 +1013,8 @@ class AliyunService {
       return this.fetchOssBuckets(account, true);
     }
     const entry = { force, promise: null };
-    entry.promise = this.fetchOssBucketsNow(account).then(data => {
-      if (ossBucketRequests.get(key) === entry) listCache.set(key, { time: Math.floor(Date.now() / 1000), data });
+    entry.promise = this.fetchOssBucketsNow(account).then(({ data, ownerId }) => {
+      if (ossBucketRequests.get(key) === entry) listCache.set(key, { time: Math.floor(Date.now() / 1000), data, ownerId });
       return data;
     }).finally(() => { if (ossBucketRequests.get(key) === entry) ossBucketRequests.delete(key); });
     ossBucketRequests.set(key, entry);
@@ -1006,6 +1024,7 @@ class AliyunService {
   async fetchOssBucketsNow(account) {
     const client = this.createOssClient(account);
     const buckets = [];
+    let ownerId;
     let marker = '';
     do {
       const result = await this.request(
@@ -1013,10 +1032,11 @@ class AliyunService {
         'oss',
         { retries: READ_RETRY_COUNT }
       );
+      ownerId = result.owner?.id || ownerId;
       buckets.push(...(result.buckets || []).map(item => this.ossBucketView(item)));
       marker = result.isTruncated && result.nextMarker ? String(result.nextMarker) : '';
     } while (marker && buckets.length < 1000);
-    return buckets;
+    return { data: buckets, ownerId };
   }
 
   async getOssCount(account, force = false) {
@@ -1597,7 +1617,8 @@ class AliyunService {
       } catch (error) {
         const normalized = normalizeError(error, service);
         if (attempt >= retries || !isRetryableError(normalized)) throw normalized;
-        const delay = 350 * (2 ** attempt) + Math.floor(Math.random() * 200);
+        const baseDelay = normalized.status === 'rate_limited' ? 1000 : 350;
+        const delay = baseDelay * (2 ** attempt) + Math.floor(Math.random() * 200);
         await wait(delay);
       }
     }
@@ -1605,10 +1626,15 @@ class AliyunService {
 
   async queryBalance(account) {
     const { bss } = this.createClients(account);
-    const body = getBody(await this.request(() => bss.queryAccountBalance(), 'balance', { retries: READ_RETRY_COUNT }));
-    if (body.success === false) {
-      throw normalizeError(new AliyunServiceError(body.message || '查询账号余额失败', body.code || 'BalanceQueryFailed', body.requestId, body.message || ''), 'balance');
-    }
+    const body = await this.request(async () => {
+      const result = getBody(await paceRequest(
+        `${accountQuotaKey(account)}:bss:balance`, () => bss.queryAccountBalance(), 110
+      ));
+      if (result.success === false) {
+        throw new AliyunServiceError(result.message || '查询账号余额失败', result.code || 'BalanceQueryFailed', result.requestId, result.message || '');
+      }
+      return result;
+    }, 'balance', { retries: READ_RETRY_COUNT });
     return {
       balance: body.data && body.data.availableAmount || '',
       currency: body.data && body.data.currency || 'CNY',
@@ -1685,46 +1711,47 @@ class AliyunService {
     return regions;
   }
 
-  async getResourceCount(account, source, runTask = handler => handler(), isCurrent = () => true) {
-    const regions = await runTask(() => this.getRegions(account, source));
+  async getResourceCount(account, source, runTask = handler => handler(), isCurrent = () => true, force = false) {
+    const regions = await runTask(() => runServerDiscoveryTask(
+      () => isCurrent() ? this.getRegions(account, source) : [], true
+    ));
     const failures = [];
     let count = 0;
-    await mapLimit(regions, MAX_REGION_CONCURRENCY, region => runTask(() => runServerDiscoveryTask(async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const regionKey = region => `${account.account_id}:${source}:${region.region_id}`;
+    const occupied = [], pending = [];
+    for (const region of regions) {
+      const cached = resourceRegionCache.get(regionKey(region));
+      // 只跳过近期确认过的空地域，不续期。手动刷新始终扫描全部地域。
+      if (!force && cached?.count === 0 && now - cached.time < EMPTY_REGION_TTL) continue;
+      if (cached?.count > 0) occupied.push(region);
+      else pending.push(region);
+    }
+    const targets = occupied.concat(pending);
+    await mapLimit(targets, SUMMARY_REGION_CONCURRENCY, (region, index) => runTask(() => runServerDiscoveryTask(async () => {
       try {
         if (!isCurrent()) return;
-        if (source === 'ecs') {
-          const clients = this.createClients(account, region.region_id);
-          const response = await this.request(() => paceServerDiscovery(`ecs:instances:${region.region_id}`, () => clients.ecs.describeInstances(new Ecs.DescribeInstancesRequest({
-            regionId: region.region_id,
-            pageNumber: 1,
-            pageSize: 1,
-          }))), 'server', { retries: READ_RETRY_COUNT });
-          const regionCount = Number(getBody(response).totalCount || 0);
-          count += regionCount;
-          if (isCurrent()) resourceRegionCache.set(`${account.account_id}:${source}:${region.region_id}`, {
-            time: Math.floor(Date.now() / 1000),
-            count: regionCount,
-          });
-        } else {
-          const swas = this.createSwasClient(account, region.region_id, region.endpoint);
-          const response = await this.request(() => paceServerDiscovery(`swas:instances:${region.region_id}`, () => swas.listInstances(new Swas.ListInstancesRequest({
-            regionId: region.region_id,
-            pageNumber: 1,
-            pageSize: 1,
-          }))), 'server', { retries: READ_RETRY_COUNT });
-          const regionCount = Number(getBody(response).totalCount || 0);
-          count += regionCount;
-          if (isCurrent()) resourceRegionCache.set(`${account.account_id}:${source}:${region.region_id}`, {
-            time: Math.floor(Date.now() / 1000),
-            count: regionCount,
-          });
-        }
+        const params = { regionId: region.region_id, pageNumber: 1, pageSize: 1 };
+        const client = source === 'ecs'
+          ? this.createClients(account, region.region_id).ecs
+          : this.createSwasClient(account, region.region_id, region.endpoint);
+        const response = await this.request(() => paceRequest(instanceQuotaKey(account, source, region.region_id), () => source === 'ecs'
+          ? client.describeInstances(new Ecs.DescribeInstancesRequest(params))
+          : client.listInstances(new Swas.ListInstancesRequest(params))), 'server', { retries: READ_RETRY_COUNT });
+        const regionCount = Number(getBody(response).totalCount ?? NaN);
+        if (!Number.isSafeInteger(regionCount) || regionCount < 0) throw new AliyunServiceError('服务器数量返回异常', 'InvalidServerCount');
+        count += regionCount;
+        if (isCurrent()) resourceRegionCache.set(regionKey(region), {
+          time: Math.floor(Date.now() / 1000),
+          count: regionCount,
+        });
       } catch (error) {
+        if (isCurrent()) resourceRegionCache.delete(regionKey(region));
         const normalized = normalizeError(error, 'server');
         failures.push({ region_id: region.region_id, errorCode: normalized.code, message: normalized.message, requestId: normalized.requestId, detail: normalized.detail });
       }
-    })));
-    if (regions.length && failures.length === regions.length) throw new AliyunServiceError(failures[0].message, failures[0].errorCode, failures[0].requestId, failures[0].detail);
+    }, index < occupied.length)));
+    if (targets.length && failures.length === targets.length) throw new AliyunServiceError(failures[0].message, failures[0].errorCode, failures[0].requestId, failures[0].detail);
     return { count, failures };
   }
 
@@ -1788,11 +1815,11 @@ class AliyunService {
     };
     summaryRequests.set(normalizedAccountId, entry);
     notify({ stage: 'queued' });
-    entry.promise = runSummaryTask(() => {
+    entry.promise = runSummaryTask(release => {
       if (!isCurrent()) throw new AliyunServiceError('账号配置已变化，请重新刷新', 'SummaryInvalidated');
       entry.started = true;
       notify({ stage: 'started' });
-      return this.refreshSummaryNow(normalizedAccountId, entry.force, notify, isCurrent, entry);
+      return this.refreshSummaryNow(normalizedAccountId, entry.force, notify, isCurrent, entry, release);
     }, force).then(data => {
       if (!isCurrent()) throw new AliyunServiceError('账号配置已变化，请重新刷新', 'SummaryInvalidated');
       return data;
@@ -1800,7 +1827,7 @@ class AliyunService {
     return entry.promise;
   }
 
-  async refreshSummaryNow(accountId, force = false, onProgress = () => {}, isCurrent = () => true, entry = null) {
+  async refreshSummaryNow(accountId, force = false, onProgress = () => {}, isCurrent = () => true, entry = null, release = () => {}) {
     const account = this.getAccount(accountId);
     const now = Math.floor(Date.now() / 1000);
     if (!force && account.resource_refresh_time && now - Number(account.resource_refresh_time) < SUMMARY_TTL) {
@@ -1833,19 +1860,23 @@ class AliyunService {
     const esa = publish('esa', runAccountTask(() => this.getEsaCount(account)), value => ({ esa_count: value }));
     const cdn = publish('cdn', runAccountTask(() => this.getCdnCount(account)), value => ({ cdn_count: value.count, cdn_status: value.status }));
     const oss = publish('oss', runAccountTask(() => this.getOssCount(account, force)), value => ({ oss_count: value }));
-    const ecs = this.getResourceCount(account, 'ecs', runAccountTask, isCurrent);
-    const swas = this.getResourceCount(account, 'swas', runAccountTask, isCurrent);
+    const serverCurrent = () => isCurrent() && resourceCurrent('server');
+    const ecs = this.getResourceCount(account, 'ecs', runAccountTask, serverCurrent, force);
+    const swas = this.getResourceCount(account, 'swas', runAccountTask, serverCurrent, force);
     const servers = Promise.allSettled([ecs, swas]).then(results => {
-      if (!isCurrent() || !resourceCurrent('server')) return;
+      if (!serverCurrent()) return results;
       const fulfilled = results.filter(result => result.status === 'fulfilled');
       const complete = fulfilled.length === results.length && fulfilled.every(result => !result.value.failures.length);
       const failed = results.find(result => result.status === 'rejected');
       const status = complete ? 'active' : fulfilled.length ? 'partial' : normalizeError(failed?.reason, 'server').status;
       const fields = complete ? { server_count: fulfilled.reduce((sum, result) => sum + result.value.count, 0) } : {};
       onProgress({ stage: 'resource', key: 'server', status, fields });
+      return results;
     });
-    const [balanceResult, domainResult, esaResult, cdnResult, ossResult, ecsResult, swasResult] = await Promise.allSettled([balance, domain, esa, cdn, oss, ecs, swas]);
-    await servers;
+    const [balanceResult, domainResult, esaResult, cdnResult, ossResult] = await Promise.allSettled([balance, domain, esa, cdn, oss]);
+    // 地域扫描由独立的全局队列限流，后续账号的余额等数据无需排在扫描之后。
+    release();
+    const [ecsResult, swasResult] = await servers;
     if (!isCurrent()) throw new AliyunServiceError('账号配置已变化，请重新刷新', 'SummaryInvalidated');
     const update = { resource_refresh_time: ['server', 'domain', 'esa', 'cdn', 'oss'].every(resourceCurrent) ? Math.floor(Date.now() / 1000) : 0 };
     const latestAccount = pub.M('aliyun_account').where('account_id=?', account.account_id).find();
@@ -1924,6 +1955,9 @@ class AliyunService {
     if (hasServerResult && serverComplete) {
       resourceStatus.server = 'active';
       update.server_count = serverCount;
+      const serversKey = `servers:${account.account_id}`;
+      const cached = listCache.get(serversKey);
+      if (cached && cached.data.data.length !== serverCount) listCache.delete(serversKey);
     } else if (hasServerResult) {
       resourceStatus.server = 'partial';
     } else if (firstServerError) {
@@ -2181,7 +2215,7 @@ class AliyunService {
           nextToken: nextToken || undefined,
         };
         const rateKey = isSwas ? `swas:monitor:${params.regionId}` : 'cms:metric-list';
-        const body = getBody(await runServerTrafficTask(() => this.request(() => paceServerDiscovery(rateKey, () => isSwas
+        const body = getBody(await runServerTrafficTask(() => this.request(() => paceRequest(rateKey, () => isSwas
           ? client.describeMonitorData(new Swas.DescribeMonitorDataRequest(requestParams))
           : client.describeMetricList(new Cms.DescribeMetricListRequest(requestParams)), isSwas ? 150 : 50), 'server', { retries: READ_RETRY_COUNT })));
         if (body.success === false || (body.code && String(body.code) !== '200')) {
@@ -2326,7 +2360,7 @@ class AliyunService {
     let total = 0;
     let loaded = 0;
     do {
-      const body = getBody(await this.request(() => paceServerDiscovery(`ecs:disks:${regionId}`, () => clients.ecs.describeDisks(new Ecs.DescribeDisksRequest({
+      const body = getBody(await this.request(() => paceRequest(`ecs:disks:${regionId}`, () => clients.ecs.describeDisks(new Ecs.DescribeDisksRequest({
         regionId,
         pageNumber: page,
         pageSize: 100,
@@ -2355,14 +2389,14 @@ class AliyunService {
     do {
       let body;
       if (source === 'ecs') {
-        body = getBody(await this.request(() => paceServerDiscovery(`ecs:instances:${region.region_id}`, () => clients.ecs.describeInstances(new Ecs.DescribeInstancesRequest({
+        body = getBody(await this.request(() => paceRequest(instanceQuotaKey(account, source, region.region_id), () => clients.ecs.describeInstances(new Ecs.DescribeInstancesRequest({
           regionId: region.region_id,
           pageNumber: page,
           pageSize: 100,
         }))), 'server', { retries: READ_RETRY_COUNT }));
         items.push(...(((body.instances || {}).instance || []).map(item => this.normalizeEcsInstance(item, region.region_id, region.name))));
       } else {
-        body = getBody(await this.request(() => paceServerDiscovery(`swas:instances:${region.region_id}`, () => swas.listInstances(new Swas.ListInstancesRequest({
+        body = getBody(await this.request(() => paceRequest(instanceQuotaKey(account, source, region.region_id), () => swas.listInstances(new Swas.ListInstancesRequest({
           regionId: region.region_id,
           pageNumber: page,
           pageSize: 100,
@@ -2483,6 +2517,7 @@ class AliyunService {
         failures.push(...result.failures);
         taskResults[index] = result.items;
       } catch (error) {
+        if (serverListRequests.get(accountId) === entry) resourceRegionCache.delete(`${account.account_id}:${task.source}:${task.region.region_id}`);
         const normalized = normalizeError(error, 'server');
         failures.push({ source: task.source, region_id: task.region.region_id, errorCode: normalized.code, message: normalized.message, requestId: normalized.requestId, detail: normalized.detail });
         taskResults[index] = [];

@@ -263,7 +263,7 @@ test('账号配置变化使正在刷新的旧任务失效，不写入过期结�
   assert.equal(writes, 0);
 });
 
-test('账号概览最多三项并发，同账号普通刷新后强制刷新会重新查询', async t => {
+test('账号概览最多同时启动十二项，同账号普通刷新后强制刷新会重新查询', async t => {
   const gate = deferred(), started = [];
   let active = 0, peak = 0;
   t.mock.method(aliyunService, 'refreshSummaryNow', async (id, force) => {
@@ -271,15 +271,112 @@ test('账号概览最多三项并发，同账号普通刷新后强制刷新会�
     await gate.promise; active--;
     return { id, force };
   });
-  const requests = Array.from({ length: 5 }, (_, index) => aliyunService.refreshSummary(190020 + index, false));
+  const requests = Array.from({ length: 14 }, (_, index) => aliyunService.refreshSummary(190020 + index, false));
   await tick();
-  assert.equal(started.length, 3);
-  assert.equal(peak, 3);
+  assert.equal(started.length, 12);
+  assert.equal(peak, 12);
   const forced = aliyunService.refreshSummary(190020, true);
   gate.resolve();
   await Promise.all(requests);
   assert.equal((await forced).force, true);
   assert.equal(started.filter(item => item.id === 190020).length, 2);
+});
+
+test('地域扫描占满时后续账号仍能收到余额，服务器计数等待两种实例都完成', async t => {
+  const { pub } = require('../electron/class/public');
+  const gate = deferred(), balances = new Set(), rows = new Map();
+  const ids = Array.from({ length: 13 }, (_, i) => 191000 + i);
+  for (const id of ids) rows.set(id, { account_id: id, resource_status: '{}' });
+  t.mock.method(pub, 'M', () => ({
+    where(_, id) { this.row = rows.get(id); return this; },
+    update(value) { Object.assign(this.row, value); },
+    find() { return { ...this.row }; },
+  }));
+  t.mock.method(aliyunService, 'getAccount', id => ({ ...rows.get(id) }));
+  t.mock.method(aliyunService, 'queryBalance', async () => ({ balance: '10', currency: 'CNY' }));
+  t.mock.method(aliyunService, 'getDomainCount', async () => 0);
+  t.mock.method(aliyunService, 'getEsaCount', async () => 0);
+  t.mock.method(aliyunService, 'getCdnCount', async () => ({ count: 0, status: 'active' }));
+  t.mock.method(aliyunService, 'getOssCount', async () => 0);
+  t.mock.method(aliyunService, 'getRegions', async () => Array.from({ length: 7 }, (_, i) => ({ region_id: 'test-' + i })));
+  let active = 0, peak = 0;
+  const instances = async () => {
+    active++;
+    peak = Math.max(active, peak);
+    await gate.promise;
+    active--;
+    return { body: { totalCount: 1 } };
+  };
+  t.mock.method(aliyunService, 'createClients', () => ({ ecs: { describeInstances: instances } }));
+  t.mock.method(aliyunService, 'createSwasClient', () => ({ listInstances: instances }));
+  const requests = ids.map(id => aliyunService.refreshSummary(id, false, progress => {
+    if (progress.key === 'balance') balances.add(id);
+  }));
+  await tick();
+  const beforeRelease = [balances.size, active];
+  gate.resolve();
+  const results = await Promise.all(requests);
+  assert.deepEqual(beforeRelease, [ids.length, 32]);
+  assert.equal(peak, 32);
+  assert.ok(results.every(row => row.server_count === 14));
+});
+
+test('自动概览仅复用近期空地域，手动全查优先已有实例，失败或过期后重新探测', async t => {
+  const account = { account_id: 191100 }, calls = [];
+  let now = Date.now(), fail = false;
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(aliyunService, 'getRegions', async () => [{ region_id: 'empty' }, { region_id: 'busy' }]);
+  t.mock.method(aliyunService, 'createSwasClient', (_, region) => ({
+    async listInstances() {
+      calls.push(region);
+      if (fail && region === 'empty') throw new Error('查询失败');
+      return { body: { totalCount: region === 'busy' ? 2 : 0 } };
+    },
+  }));
+  const read = async (force = false) => {
+    calls.length = 0;
+    now += 300000;
+    return aliyunService.getResourceCount(account, 'swas', undefined, undefined, force);
+  };
+  assert.equal((await read()).count, 2);
+  assert.deepEqual(calls, ['empty', 'busy']);
+  await read();
+  assert.deepEqual(calls, ['busy']);
+  fail = true;
+  assert.equal((await read(true)).failures.length, 1);
+  assert.deepEqual(calls, ['busy', 'empty']);
+  fail = false;
+  await read();
+  assert.deepEqual(calls, ['busy', 'empty']);
+  await read();
+  assert.deepEqual(calls, ['busy']);
+  now += 300000;
+  await read();
+  assert.deepEqual(calls, ['busy', 'empty']);
+});
+
+test('余额按 OSS 返回的归属分别限速，同一归属共用间隔，限流后退避重试', async t => {
+  const accounts = [191201, 191202, 191203].map(account_id => ({ account_id }));
+  const waits = [];
+  let now = Date.now(), calls = 0;
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(global, 'setTimeout', (resolve, ms) => { waits.push(ms); now += ms; resolve(); });
+  t.mock.method(aliyunService, 'createOssClient', account => ({
+    listBuckets: async () => ({ owner: { id: account === accounts[2] ? 'second' : 'first' }, buckets: [] }),
+  }));
+  t.mock.method(aliyunService, 'createClients', () => ({ bss: {
+    queryAccountBalance: async () => ++calls === 3
+      ? { body: { success: false, code: 'Throttling.User' } }
+      : { body: { data: { availableAmount: '10' } } },
+  } }));
+  for (const account of accounts) assert.equal(await aliyunService.getOssCount(account), 0);
+  await aliyunService.queryBalance(accounts[0]);
+  await aliyunService.queryBalance(accounts[2]);
+  assert.deepEqual(waits, []);
+  assert.equal((await aliyunService.queryBalance(accounts[1])).balance, '10');
+  assert.equal(calls, 4);
+  assert.equal(waits[0], 110);
+  assert.ok(waits[1] >= 1000);
 });
 
 test('概览结束时不会覆盖期间单独刷新的新余额', async t => {
@@ -336,7 +433,7 @@ test('手动刷新提升尚未开始的自动刷新，不重复请求', async t 
     await gate.promise;
     return { id, force };
   });
-  const blockers = [190040, 190041, 190042].map(id => aliyunService.refreshSummary(id, false));
+  const blockers = Array.from({ length: 12 }, (_, i) => aliyunService.refreshSummary(192000 + i, false));
   await tick();
   const automatic = aliyunService.refreshSummary(190043, false);
   const manual = aliyunService.refreshSummary(190043, true);

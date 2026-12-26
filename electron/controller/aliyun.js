@@ -36,16 +36,20 @@ function progressSender(args, event) {
   let firstMs = null;
   let queueMs = null;
   const resources = new Map();
+  const resourceMs = {};
   const send = data => {
     if (data?.stage === 'started') queueMs = Date.now() - started;
-    if (data?.stage === 'resource') resources.set(data.key, data.status);
+    if (data?.stage === 'resource') {
+      resources.set(data.key, data.status);
+      resourceMs[data.key] = Date.now() - started - (queueMs || 0);
+    }
     if (firstMs === null && !['queued', 'started'].includes(data?.stage)) firstMs = Date.now() - started;
     if (event.sender && !event.sender.isDestroyed()) {
       try { event.sender.send(args.channel, { __ipc_progress: true, data }); } catch (_) {}
     }
   };
   send.finish = (status, data) => {
-    Log.info(`[aliyun][load] ${JSON.stringify({ operation: args.channel.split(':reply:')[0], queue_ms: queueMs, first_ms: firstMs, total_ms: Date.now() - started, resources_completed: resources.size, rate_limited: [...resources.values()].filter(value => value === 'rate_limited').length, status, partial: !!data?.partial, cached: data?.cached === true })}`);
+    Log.info(`[aliyun][load] ${JSON.stringify({ operation: args.channel.split(':reply:')[0], queue_ms: queueMs, first_ms: firstMs, total_ms: Date.now() - started, resource_ms: resources.size ? resourceMs : undefined, resources_completed: resources.size, rate_limited: [...resources.values()].filter(value => value === 'rate_limited').length, status, partial: !!data?.partial, cached: data?.cached === true })}`);
   };
   return send;
 }
