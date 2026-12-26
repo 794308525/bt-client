@@ -30,7 +30,7 @@
 							<span>{{ pub.lang('排队') }} {{ loadProgress.queued }}</span>
 							<span v-if="loadProgress.failed" class="panel-load-progress__failed">{{ pub.lang('异常') }} {{ loadProgress.failed }}</span>
 						</div>
-						<div class="panel-load-progress__track" role="progressbar" :aria-label="pub.lang('当前分组检测进度')" :aria-valuenow="loadProgress.completed" :aria-valuemax="loadProgress.total" aria-valuemin="0">
+						<div class="panel-load-progress__track" role="progressbar" :aria-label="pub.lang('面板检测进度')" :aria-valuenow="loadProgress.completed" :aria-valuemax="loadProgress.total" aria-valuemin="0">
 							<div class="panel-load-progress__fill" :style="{ width: `${loadProgress.completed / loadProgress.total * 100}%` }" />
 						</div>
 					</div>
@@ -138,7 +138,8 @@
 						</el-icon>
 						<el-input
 							v-model="searchServic"
-							:placeholder="pub.lang('搜索服务器IP/名称')"
+							clearable
+							:placeholder="pub.lang('跨组搜索 IP/名称')"
 							@keydown.enter="getPanelList()"
 							@focus="isActive = true"
 							@blur="isActive = false" />
@@ -427,13 +428,15 @@ const {
 
 const isActive = ref(false)
 const searchServic = ref('')
+const searchKeyword = computed(() => searchServic.value.trim())
 const firstLoad = ref(true)
 const allPanelList = ref([]) as any
 const loadProgress = ref({ total: 0, completed: 0, running: 0, queued: 0, failed: 0, mode: 'foreground' })
 const loadProgressTooltip = computed(() => {
-	if (loadProgress.value.mode !== 'background') return pub.lang('当前分组的面板检测进度；异常表示本轮检测未成功')
+	if (loadProgress.value.mode !== 'background') return pub.lang('面板检测进度；异常表示本轮检测未成功')
 	const { completed, total, running, queued, failed } = loadProgress.value
-	return `${pub.lang('后台刷新当前分组')} · ${pub.lang('已检测')} ${completed}/${total} · ${pub.lang('进行中')} ${running} · ${pub.lang('排队')} ${queued} · ${pub.lang('异常')} ${failed}`
+	const scope = searchKeyword.value ? pub.lang('后台刷新搜索结果') : pub.lang('后台刷新当前分组')
+	return `${scope} · ${pub.lang('已检测')} ${completed}/${total} · ${pub.lang('进行中')} ${running} · ${pub.lang('排队')} ${queued} · ${pub.lang('异常')} ${failed}`
 })
 let panelLoadCycle = ''
 type SortMode = 'default' | 'latest' | 'earliest'
@@ -523,7 +526,7 @@ const getDeviceStatusClass = (item: any) => {
 
 const isShow = computed(() => {
 	let status = true
-	if (allPanelList.value.length > 0 || searchServic.value !== '') {
+	if (allPanelList.value.length > 0 || searchKeyword.value) {
 		status = true
 	} else if (allPanelList.value.length === 0 && currentGroupID.value === -1 && isRquest.value) {
 		status = false
@@ -532,22 +535,24 @@ const isShow = computed(() => {
 })
 
 const canDragSort = computed(
-	() => sortMode.value === 'default' && searchServic.value === ''
+	() => sortMode.value === 'default' && !searchKeyword.value && isRquest.value
 )
 const dragHandleTitle = computed(() => {
 	if (sortMode.value !== 'default') return pub.lang('切换到默认排序后可拖动')
-	if (searchServic.value !== '') return pub.lang('清空搜索后可拖动')
+	if (searchKeyword.value) return pub.lang('清空搜索后可拖动')
 	return pub.lang('拖动排序')
 })
 
-// Computed property for showListArray
 const showListArray = computed(() => {
 	let list = allPanelList.value
-	if (searchServic.value !== '') {
-		list = allPanelList.value.filter(
-			(item: any) =>
-				item.title.includes(searchServic.value) || item.url.includes(searchServic.value)
+	const keyword = searchKeyword.value.toLowerCase()
+	if (keyword) {
+		list = list.filter((item: any) =>
+			item.title?.toLowerCase().includes(keyword) || item.url?.toLowerCase().includes(keyword)
 		)
+	} else if (currentGroupID.value !== -1) {
+		// 清空搜索时立即隐藏其他分组的卡片，等待当前分组列表返回。
+		list = list.filter((item: any) => item.group_id === currentGroupID.value)
 	}
 	if (sortMode.value === 'latest') {
 		return [...list].sort((a: any, b: any) => Number(b.addtime) - Number(a.addtime))
@@ -1009,8 +1014,17 @@ const createDemoPanels = (count: number) => {
 }
 
 let panelListRequestVersion = 0
+let searchTimer: ReturnType<typeof setTimeout> | undefined
+watch(searchKeyword, keyword => {
+	clearTimeout(searchTimer)
+	if (keyword) searchTimer = setTimeout(() => getPanelList(), 200)
+	else getPanelList()
+})
+
 const getPanelList = async (Gid?: number) => {
+	clearTimeout(searchTimer)
 	const requestVersion = ++panelListRequestVersion
+	const search = searchKeyword.value
 	panelLoadCycle = ''
 	loadProgress.value = { total: 0, completed: 0, running: 0, queued: 0, failed: 0, mode: 'foreground' }
 	isRquest.value = false
@@ -1018,9 +1032,10 @@ const getPanelList = async (Gid?: number) => {
 		if (Gid === currentGroupID.value) currentGroupID.value = -1 //当前分组被删除恢复至全部
 		const res: any = await common.sendAsync({
 			route: routes.panel.list.path,
-			data: { limit: 9999, group_id: currentGroupID.value },
+			data: { limit: 9999, group_id: search ? -1 : currentGroupID.value, search },
 		})
-		if (requestVersion !== panelListRequestVersion) return
+		if (requestVersion !== panelListRequestVersion || search !== searchKeyword.value) return
+		if (!res.data.groups.some((group: any) => group.group_id === currentGroupID.value)) currentGroupID.value = -1
 		const demoPanelRows = import.meta.env.DEV
 			? res.data.data.filter((item: any) => item.title?.startsWith('[演示]'))
 			: []
@@ -1041,7 +1056,7 @@ const getPanelList = async (Gid?: number) => {
 					sort: item.sort,
 				}
 			}
-			const existingPanel = allPanelList.value.find((panel: any) => panel.panel_id === item.panel_id)
+			const existingPanel = panelByID.value.get(item.panel_id)
 			// Initialize with default panelInfo structure
 			let defaultPanelInfo = {
 				load: { one: 0, five: 0, fifteen: 0 },
@@ -1077,7 +1092,7 @@ const getPanelList = async (Gid?: number) => {
 		common.send(routes.panel.start_load.path, {
 			any_channel: 'panel_loads_recv',
 			cycle: panelLoadCycle,
-			panel_ids: nextPanelList.filter((item: any) => !item.is_demo).map((item: any) => item.panel_id),
+			panel_ids: showListArray.value.filter((item: any) => !item.is_demo).map((item: any) => item.panel_id),
 		}, () => {})
 		if (firstLoad.value) {
 			firstLoad.value = false
@@ -1209,6 +1224,7 @@ onMounted(() => {
 	updateSegmentIndicator(sortSegmentRef, sortIndicatorStyle)
 })
 onUnmounted(() => {
+	clearTimeout(searchTimer)
 	panelListRequestVersion++
 	if (updateFrame !== null) cancelAnimationFrame(updateFrame)
 	updateBuffer.clear()
