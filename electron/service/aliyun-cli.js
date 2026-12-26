@@ -18,8 +18,8 @@ const CLI_MANIFEST = {
   },
   'win32-x64': {
     url: 'https://aliyun-client-assist.oss-accelerate.aliyuncs.com/session-manager/windows/ali-instance-cli.exe',
-    sha256: '5adb04d6348fd6d40dd3a245430539370b15fe9156d61afcd9c9863fb8d43803',
-    version: '1.4.0.86',
+    sha256: '9e6add1e1105c328210665476217fcb99f92f4d7f4ca19a9d5a978ab16feb078',
+    version: '1.1.0.93',
   },
   'win32-arm64': { unsupported: true },
   'win32-ia32': { unsupported: true },
